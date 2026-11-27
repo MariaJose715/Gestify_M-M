@@ -1,0 +1,293 @@
+"""Hilo de captura, inferencia y publicación de eventos de Gestify.
+
+El hilo nunca toca widgets de Tkinter: publica frames RGB en una cola de
+tamaño 1 (descartando frames viejos), estados en otra cola y gestos ya
+estabilizados en una tercera. La GUI consume esas colas desde el hilo
+principal con ``after()``.
+"""
+
+from __future__ import annotations
+
+import logging
+import queue
+import sys
+import threading
+import time
+from typing import Any
+
+import cv2
+
+from src.classifier import NO_GESTURE, GestureClassifier
+from src.debounce import DebounceFilter
+from src.hand_tracker import HandTracker
+
+logger = logging.getLogger(__name__)
+
+STATUS_INIT = "Iniciando"
+STATUS_CAPTURING = "Capturando"
+STATUS_ERROR = "Error"
+
+
+class CameraWorker(threading.Thread):
+    """Captura video, extrae landmarks, clasifica y publica eventos."""
+
+    def __init__(
+        self,
+        frame_queue: queue.Queue,
+        status_queue: queue.Queue,
+        gesture_queue: queue.Queue,
+        camera_index: int = 0,
+        width: int = 640,
+        height: int = 480,
+        target_fps: int = 15,
+        confidence_threshold: float = 0.80,
+        debounce_ms: int = 1000,
+        stability_frames: int = 3,
+    ) -> None:
+        super().__init__(name="GestifyCameraWorker", daemon=True)
+        self.frame_queue = frame_queue
+        self.status_queue = status_queue
+        self.gesture_queue = gesture_queue
+        self.camera_index = int(camera_index)
+        self.width = int(width)
+        self.height = int(height)
+        self.target_fps = max(1, int(target_fps))
+        self.confidence_threshold = float(confidence_threshold)
+        self.debounce_ms = int(debounce_ms)
+        self.stability_frames = int(stability_frames)
+
+        self._stop_event = threading.Event()
+        self._cap: Any | None = None
+        self._last_error: str | None = None
+
+    def run(self) -> None:
+        tracker: HandTracker | None = None
+        cap: Any | None = None
+        try:
+            self._publish_status(
+                state=STATUS_INIT,
+                fps=0.0,
+                gesture=NO_GESTURE,
+                confidence=0.0,
+                stability=0.0,
+            )
+
+            tracker = HandTracker()
+            classifier = GestureClassifier(self.confidence_threshold)
+            debounce = DebounceFilter(
+                stability_frames=self.stability_frames,
+                cooldown_ms=self.debounce_ms,
+            )
+
+            cap = self._open_capture()
+            if cap is None:
+                if self._stop_event.is_set():
+                    return
+                self._publish_error(
+                    "No se pudo abrir la cámara. Verifica que esté conectada, "
+                    "que no esté siendo usada por otra aplicación y que los "
+                    "permisos de cámara estén habilitados."
+                )
+                return
+
+            if self._stop_event.is_set():
+                cap.release()
+                self._cap = None
+                return
+
+            self._cap = cap
+            cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
+            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.height)
+            cap.set(cv2.CAP_PROP_FPS, self.target_fps)
+            self._publish_status(
+                state=STATUS_CAPTURING,
+                fps=0.0,
+                gesture=NO_GESTURE,
+                confidence=0.0,
+                stability=0.0,
+            )
+
+            last_fps_time = time.perf_counter()
+            frames_since_fps = 0
+            fps = 0.0
+            failed_reads = 0
+            target_period = 1.0 / self.target_fps
+
+            while not self._stop_event.is_set():
+                loop_start = time.perf_counter()
+                ok, frame = cap.read()
+
+                if not ok or frame is None:
+                    failed_reads += 1
+                    if failed_reads >= 10:
+                        self._publish_error(
+                            "Se perdió la señal de video. Reconecta la cámara "
+                            "y presiona 'Reintentar'."
+                        )
+                        return
+                    self._stop_event.wait(0.05)
+                    continue
+
+                failed_reads = 0
+                # Vista tipo espejo, más natural para el usuario.
+                frame = cv2.flip(frame, 1)
+                annotated, landmarks = tracker.process(frame)
+
+                if landmarks:
+                    gesture, confidence = classifier.classify(landmarks)
+                else:
+                    gesture, confidence = NO_GESTURE, 0.0
+
+                emitted = debounce.update(gesture)
+                rgb = cv2.cvtColor(annotated, cv2.COLOR_BGR2RGB)
+                self._put_latest(self.frame_queue, rgb)
+
+                frames_since_fps += 1
+                now = time.perf_counter()
+                if now - last_fps_time >= 0.5:
+                    fps = frames_since_fps / (now - last_fps_time)
+                    frames_since_fps = 0
+                    last_fps_time = now
+
+                self._publish_status(
+                    state=STATUS_CAPTURING,
+                    fps=fps,
+                    gesture=gesture,
+                    confidence=confidence,
+                    stability=debounce.progress,
+                )
+
+                if emitted:
+                    self._put_latest(self.gesture_queue, emitted)
+
+                elapsed = time.perf_counter() - loop_start
+                remaining = target_period - elapsed
+                if remaining > 0:
+                    self._stop_event.wait(remaining)
+
+        except Exception as exc:  # pragma: no cover - depende de cámara/SO
+            logger.exception("Fallo en CameraWorker")
+            self._publish_error(f"Error interno de cámara: {exc}")
+        finally:
+            if cap is not None:
+                try:
+                    cap.release()
+                except Exception:
+                    logger.exception("No se pudo liberar VideoCapture")
+            self._cap = None
+            if tracker is not None:
+                try:
+                    tracker.close()
+                except Exception:
+                    logger.exception("No se pudo cerrar MediaPipe Hands")
+
+    def stop(self, timeout: float = 2.0) -> bool:
+        """Solicita detenerse y libera la cámara si el hilo no termina."""
+
+        self._stop_event.set()
+        if self.is_alive():
+            self.join(timeout=timeout)
+        if self.is_alive() and self._cap is not None:
+            try:
+                self._cap.release()
+            except Exception:
+                logger.exception("No se pudo liberar la cámara al detener")
+        return not self.is_alive()
+
+    def _open_capture(self) -> Any | None:
+        """Abre la cámara probando backends rápidos según el sistema.
+
+        En Windows se prueba DirectShow/MF primero: su fallo es inmediato si
+        no hay cámara, mientras que el backend automático puede tardar varios
+        segundos. ``self._cap`` se asigna antes de comprobar ``isOpened`` para
+        que ``stop()`` pueda liberar el recurso si el usuario cancela.
+        """
+
+        def try_backend(backend: int | None) -> Any | None:
+            if self._stop_event.is_set():
+                return None
+            try:
+                cap = (
+                    cv2.VideoCapture(self.camera_index)
+                    if backend is None
+                    else cv2.VideoCapture(self.camera_index, backend)
+                )
+            except Exception:
+                logger.exception("No se pudo crear VideoCapture")
+                return None
+
+            self._cap = cap
+            if cap.isOpened():
+                return cap
+
+            try:
+                cap.release()
+            except Exception:
+                pass
+            self._cap = None
+            return None
+
+        if sys.platform.startswith("win"):
+            for backend in (cv2.CAP_DSHOW, cv2.CAP_MSMF):
+                cap = try_backend(backend)
+                if cap is not None:
+                    return cap
+            return try_backend(None)
+
+        cap = try_backend(None)
+        if cap is not None:
+            return cap
+        if sys.platform.startswith("linux"):
+            return try_backend(cv2.CAP_V4L2)
+        return None
+
+    def _publish_status(
+        self,
+        *,
+        state: str,
+        fps: float,
+        gesture: str,
+        confidence: float,
+        stability: float,
+        error: str | None = None,
+    ) -> None:
+        payload = {
+            "state": state,
+            "fps": float(fps),
+            "gesture": gesture,
+            "confidence": float(confidence),
+            "stability": float(stability),
+            "error": error,
+        }
+        self._put_latest(self.status_queue, payload)
+
+    def _publish_error(self, message: str) -> None:
+        if message == self._last_error:
+            return
+        self._last_error = message
+        self._publish_status(
+            state=STATUS_ERROR,
+            fps=0.0,
+            gesture=NO_GESTURE,
+            confidence=0.0,
+            stability=0.0,
+            error=message,
+        )
+
+    @staticmethod
+    def _put_latest(target: queue.Queue, item: Any) -> None:
+        """Inserta en una cola pequeña descartando el elemento más viejo."""
+
+        try:
+            target.put_nowait(item)
+            return
+        except queue.Full:
+            pass
+        try:
+            target.get_nowait()
+        except queue.Empty:
+            pass
+        try:
+            target.put_nowait(item)
+        except queue.Full:
+            pass

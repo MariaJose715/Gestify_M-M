@@ -1,0 +1,112 @@
+{
+  "version": 1,
+  "system_config": {
+    "confidence_threshold": 0.8,
+    "debounce_ms": 1000,
+    "stability_frames": 3,
+    "camera_index": 0,
+    "resolution": {
+      "width": 640,
+      "height": 480
+    },
+    "target_fps": 15
+  },
+  "gestures": [
+    {
+      "id": "GEST_001",
+      "nombre": "Mano Abierta",
+      "descripcion": "Todos los dedos extendidos y separados",
+      "activo": true,
+      "equivalencias": {
+        "texto": " ",
+        "comandos": "SIGUIENTE_PESTANA",
+        "acciones": "PAUSAR_CAMARA",
+        "global": "KEY_SPACE"
+      }
+    },
+    {
+      "id": "GEST_002",
+      "nombre": "Puno Cerrado",
+      "descripcion": "Todos los dedos flexionados hacia la palma",
+      "activo": true,
+      "equivalencias": {
+        "texto": "\n",
+        "comandos": "PESTANA_ANTERIOR",
+        "acciones": "ALTERNAR_CAMARA",
+        "global": "KEY_ENTER"
+      }
+    },
+    {
+      "id": "GEST_003",
+      "nombre": "Indice Arriba",
+      "descripcion": "Solo el dedo indice extendido hacia arriba",
+      "activo": true,
+      "equivalencias": {
+        "texto": "Hola",
+        "comandos": "IR_OPERACION",
+        "acciones": "NINGUNA",
+        "global": "KEY_LEFT"
+      }
+    },
+    {
+      "id": "GEST_004",
+      "nombre": "Victoria",
+      "descripcion": "Indice y medio extendidos y separados",
+      "activo": true,
+      "equivalencias": {
+        "texto": "mundo",
+        "comandos": "IR_CATALOGO",
+        "acciones": "NINGUNA",
+        "global": "KEY_RIGHT"
+      }
+    },
+    {
+      "id": "GEST_005",
+      "nombre": "OK",
+      "descripcion": "Pulgar e indice formando un circulo, resto extendido",
+      "activo": true,
+      "equivalencias": {
+        "texto": ".",
+        "comandos": "IR_AYUDA",
+        "acciones": "COPIAR_TEXTO",
+        "global": "KEY_ESC"
+      }
+    },
+    {
+      "id": "GEST_006",
+      "nombre": "Pulgar Arriba",
+      "descripcion": "Puno con el pulgar extendido hacia arriba",
+      "activo": true,
+      "equivalencias": {
+        "texto": "Gestify",
+        "comandos": "ENFOCAR_EDITOR",
+        "acciones": "NINGUNA",
+        "global": "VOLUME_UP"
+      }
+    },
+    {
+      "id": "GEST_007",
+      "nombre": "Pulgar Abajo",
+      "descripcion": "Puno con el pulgar extendido hacia abajo",
+      "activo": true,
+      "equivalencias": {
+        "texto": "!",
+        "comandos": "NINGUNA",
+        "acciones": "LIMPIAR_TEXTO",
+        "global": "VOLUME_DOWN"
+      }
+    },
+    {
+      "id": "GEST_008",
+      "nombre": "Pellizco",
+      "descripcion": "Pulgar e indice juntos, resto de dedos flexionados",
+      "activo": true,
+      "equivalencias": {
+        "texto": ",",
+        "comandos": "NINGUNA",
+        "acciones": "EXPORTAR_TXT",
+        "global": "VOLUME_MUTE"
+      }
+    }
+  ]
+}
