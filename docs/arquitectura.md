@@ -22,6 +22,35 @@ Gestify sigue una **arquitectura por capas dirigida por eventos**. El procesamie
 └──────────────────────────────────────────────────────────────────────┘
 ```
 
+### 1.1 Contexto
+
+```
+  Usuario final ─────────┐
+  Usuario con movilidad  ├──► ┌──────────────┐ ──► Sistema operativo
+  reducida               │    │   Gestify    │     (portapapeles, archivos, teclas)
+  Configurador ──────────┘    │  (escritorio)│
+                              └──────┬───────┘ ──► Aplicación suscriptora
+            Cámara web ──fotogramas──┘              (MQTT, solo localhost)
+```
+
+| Elemento | Tipo | Relación con Gestify |
+|----------|------|----------------------|
+| Usuario final | Persona | Presenta gestos y redacta texto. |
+| Usuario con movilidad reducida | Persona | Usa gestos y navegación por teclado. |
+| Configurador | Persona | Edita y restaura el catálogo. |
+| Cámara web | Sistema externo | Entrega fotogramas de 640×480 (DirectShow, V4L2 o AVFoundation). |
+| Sistema operativo | Sistema externo | Portapapeles, archivos y eventos de teclado del Modo Global. |
+| Aplicación suscriptora | Sistema externo (opcional) | Recibe los gestos por MQTT a través del broker interno o de Mosquitto local. |
+
+### 1.2 Contenedores
+
+| Contenedor | Tecnología | Contenido |
+|------------|------------|-----------|
+| Aplicación de escritorio | Python 3.10+, CustomTkinter, OpenCV, MediaPipe | Todo el código de `src/`. |
+| Catálogo | JSON (`config/gestures_config.json`) | Parámetros del sistema y equivalencias de los 8 gestos. |
+| Modelo de mano | `assets/hand_landmarker.task` | Modelo preentrenado de MediaPipe (float16). |
+| Broker MQTT | En memoria, o Mosquitto en `localhost:1883` | Distribuye los eventos de gesto. |
+
 ## 2. Hilos y comunicación
 
 | Hilo | Responsabilidad | Comunicación |
