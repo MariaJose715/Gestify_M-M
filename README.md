@@ -212,6 +212,7 @@ gestify/
 │   └── test_storage.py
 ├── docs/
 │   ├── arquitectura.md            # Capas, hilos, pipeline, patrones y formatos de datos
+│   ├── guia_de_usuario.md         # Uso, personalización y solución de problemas
 │   └── requisitos.md              # Requisitos funcionales, no funcionales y reglas
 ├── CHANGELOG.md
 ├── README.md
@@ -256,6 +257,7 @@ Los fotogramas se procesan en memoria RAM y se descartan después de la inferenc
 
 ## 11. Documentación
 
+- [Guía de usuario](docs/guia_de_usuario.md): primer uso, gestos, catálogo, atajos, MQTT y solución de problemas.
 - [Arquitectura](docs/arquitectura.md): capas, hilos, pipeline de reconocimiento, patrones de diseño y formatos de datos.
 - [Requisitos](docs/requisitos.md): requisitos funcionales y no funcionales, reglas y criterios de aceptación.
 - [Historial de cambios](CHANGELOG.md).
