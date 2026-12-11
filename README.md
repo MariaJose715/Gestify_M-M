@@ -4,8 +4,10 @@ Aplicación de escritorio en Python para **reconocer 8 gestos estáticos de la m
 
 - Procesamiento **100 % local** (sin nube, sin servidores, sin base de datos SQL).
 - Detección de **21 landmarks** con MediaPipe.
+- **Filtro One Euro** sobre las coordenadas de la mano: elimina el temblor sin agregar retardo.
 - Clasificación geométrica invariante a escala y distancia.
-- Interfaz **CustomTkinter** con vista previa, FPS, confianza y editor de catálogo.
+- Interfaz **CustomTkinter** con barra lateral, osciloscopio de la señal, métricas en vivo (FPS, confianza, latencia) y editor de catálogo con listas desplegables.
+- **Integración IoT por MQTT**: cada gesto se publica como evento para otras aplicaciones, con un analizador de tráfico (throughput, latencia, jitter y eficiencia del protocolo).
 - Persistencia atómica en JSON y exportación de texto UTF-8.
 
 ---
@@ -62,7 +64,7 @@ python -m src.main
 
 ## 4. Modos de operación
 
-El selector de la pestaña **Operacion** cambia el modo activo. Cada gesto tiene una equivalencia distinta por modo.
+El selector de la página **Operación** cambia el modo activo. Cada gesto tiene una equivalencia distinta por modo.
 
 ### Modo Texto
 Inserta el texto configurado en el editor, en la posición del cursor. Es el modo recomendado para demostrar la redacción.
@@ -116,7 +118,7 @@ El intérprete también admite combinaciones como `ctrl+s` o `alt+tab` si se edi
 
 ### Edición del catálogo
 
-En la pestaña **Catalogo** se pueden modificar las 4 equivalencias de cada gesto. Al guardar:
+En la página **Catálogo** se pueden modificar las 4 equivalencias de cada gesto. Al guardar:
 
 1. Se valida el esquema del JSON.
 2. Se rechazan comandos, acciones o tokens globales duplicados dentro del mismo modo.
@@ -131,6 +133,7 @@ En el campo **Texto**, usa `\n` para un salto de línea y `␠` para un espacio.
 Webcam
   → OpenCV (640×480)
   → MediaPipe HandLandmarker (21 landmarks)
+  → Filtro One Euro por coordenada (pasa-bajos adaptativo)
   → Normalización por muñeca y tamaño de palma
   → Clasificador geométrico (8 gestos + confianza)
   → Umbral ≥ 0.80
@@ -139,6 +142,36 @@ Webcam
   → queue.Queue
   → Hilo principal de CustomTkinter (texto / comandos / acciones / global)
 ```
+
+### Procesamiento de la señal
+
+Cada una de las 63 coordenadas (21 puntos × x, y, z) se trata como una señal muestreada a la tasa de la cámara (~15 Hz). El ruido del sensor y el temblor natural de la mano producen variaciones de alta frecuencia que hacen oscilar la clasificación entre dos gestos. Para atenuarlo, `src/signal_filter.py` implementa un **filtro One Euro** (Casiez et al., 2012):
+
+- Es un pasa-bajos RC de primer orden discretizado: `y[n] = α·x[n] + (1 − α)·y[n−1]`, con `α = 1 / (1 + τ/Tₑ)` y `τ = 1 / (2π·f_c)`.
+- La frecuencia de corte se adapta a la velocidad de la señal: `f_c = f_min + β·|dx/dt|`. Con la mano quieta, `f_c` es baja y se elimina el temblor; con la mano en movimiento, `f_c` sube y casi no hay retardo.
+- `NoiseMeter` compara el *jitter* RMS cuadro a cuadro antes y después del filtro y lo reporta en decibeles: `20·log₁₀(rms_crudo / rms_filtrado)`.
+
+En la página **Operación**, la tarjeta *Señal* muestra un osciloscopio con la confianza y la estabilidad frente al umbral de 0,80, la reducción de ruido en dB y un interruptor para comparar el comportamiento con y sin filtro.
+
+### Red IoT (MQTT)
+
+Gestify publica cada gesto reconocido como un evento MQTT. Así otra aplicación del mismo equipo puede reaccionar a los gestos sin modificar Gestify: un tablero, un lector de pantalla o un control de presentaciones.
+
+| Tema | QoS | Contenido |
+|------|-----|-----------|
+| `gestify/gestify-01/gesto` | 1 | `{"seq", "dispositivo", "gesto", "modo", "accion", "confianza", "ts"}` |
+| `gestify/gestify-01/estado` | 1, retenido | `en_linea` / `desconectado` |
+
+- **Broker local** (por defecto): implementado en memoria, sin dependencias, con temas jerárquicos, comodines `+`/`#` y mensajes retenidos.
+- **Mosquitto**: si está instalado y se instala `paho-mqtt`, la página *Red IoT* permite conectarse a `localhost:1883`. Para ver los eventos desde otra terminal: `mosquitto_sub -t "gestify/#" -v`. Por privacidad solo se aceptan direcciones locales.
+
+La página **Red IoT** analiza el tráfico:
+
+- **Tamaño del paquete** según MQTT 3.1.1: `1 B + Remaining Length (1–4 B) + 2 B + tema + 2 B (id, QoS>0) + carga útil`. Con QoS 1 se suma el PUBACK (4 B).
+- **Throughput** (b/s) y **tasa de mensajes** en una ventana deslizante de 10 s.
+- **Latencia de ida y vuelta**: el publicador se suscribe a su propio tema y empareja cada evento por su `seq`. Se reportan la media y el percentil 95.
+- **Jitter** con el estimador de RFC 3550: `J = J + (|D| − J) / 16`.
+- **Eficiencia**: bytes de carga útil / bytes en el cable.
 
 El hilo `CameraWorker` nunca toca widgets de Tkinter. Publica frames RGB en una cola de tamaño 1, estados y gestos estabilizados en colas separadas. La GUI consume todo con `after()`.
 
@@ -157,12 +190,23 @@ gestify/
 │   ├── debounce.py                # Estabilidad + cooldown
 │   ├── hand_tracker.py            # MediaPipe Tasks / API legacy
 │   ├── interpreter.py             # Traducción y Modo Global seguro
-│   ├── main.py                    # GUI CustomTkinter
-│   └── storage.py                 # JSON atómico y exportación UTF-8
+│   ├── iot/
+│   │   ├── mqtt.py                # Broker local, cliente Mosquitto, tamaño de paquetes
+│   │   ├── analyzer.py            # Throughput, latencia, jitter y eficiencia
+│   │   └── publisher.py           # Gestos → eventos MQTT
+│   ├── main.py                    # GUI CustomTkinter (páginas y lógica de UI)
+│   ├── signal_filter.py           # Filtro One Euro y medidor de ruido
+│   ├── storage.py                 # JSON atómico y exportación UTF-8
+│   └── ui/
+│       ├── iot_panel.py           # Página Red IoT
+│       ├── theme.py               # Paleta, tipografía y botones
+│       └── widgets.py             # Tarjetas, métricas, osciloscopio, íconos de gestos
 ├── tests/
 │   ├── test_classifier.py
 │   ├── test_debounce.py
 │   ├── test_interpreter.py
+│   ├── test_iot.py
+│   ├── test_signal_filter.py
 │   └── test_storage.py
 ├── AGENTS.md
 ├── README.md
@@ -180,6 +224,8 @@ La suite cubre:
 - Los 8 gestos, la invariancia a escala/traslación, el umbral de confianza y los casos ambiguos.
 - La estabilidad de 3 fotogramas, el cooldown y el rearmado por liberación.
 - Los 4 modos del intérprete y el Modo Global con `pyautogui` simulado (no se envían teclas reales durante las pruebas).
+- El filtro One Euro: fórmula RC, reducción de ruido con mano quieta, seguimiento de cambios bruscos y medición en dB.
+- MQTT: coincidencia de temas con comodines, mensajes retenidos, tamaño de paquetes, throughput, jitter RFC 3550, latencia de ida y vuelta y respaldo al broker local.
 - La escritura atómica, la recuperación ante JSON corrupto, la validación de duplicados y la exportación UTF-8.
 
 Para probar solo una parte:
@@ -196,7 +242,8 @@ pytest tests/test_storage.py -v
 - Espera a que la barra de **estabilidad** se complete antes de cambiar de gesto.
 - Si un gesto se repite, retira la mano y vuelve a hacerlo.
 - Usa el botón **Reintentar** si la cámara se desconecta.
-- Revisa la pestaña **Ayuda** para consultar los tokens y las recomendaciones.
+- Revisa la página **Ayuda** para consultar los gestos y las recomendaciones.
+- Si la clasificación "parpadea", verifica que el **Filtro One Euro** esté activo en la tarjeta *Señal*.
 
 ## 10. Privacidad
 

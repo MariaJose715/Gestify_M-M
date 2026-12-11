@@ -3,16 +3,27 @@
 La GUI corre en el hilo principal de Tkinter. Todo el procesamiento de video
 ocurre en ``CameraWorker`` y se comunica mediante ``queue.Queue``; la interfaz
 solo consume frames y eventos con ``after()``.
+
+Organización de la ventana:
+
+* Barra lateral: navegación entre páginas y estado de la cámara y del filtro.
+* Operación: video, osciloscopio de la señal, métricas en vivo, selector de
+  modo y editor de texto.
+* Catálogo: equivalencias de los 8 gestos en los 4 modos.
+* Red IoT: publicación MQTT de los gestos y análisis del tráfico.
+* Ayuda: guía de uso.
 """
 
 from __future__ import annotations
 
 import os
 import queue
+import threading
+import time
 import tkinter as tk
 from copy import deepcopy
 from tkinter import filedialog, messagebox
-from typing import Any
+from typing import Any, Callable
 
 import customtkinter as ctk
 from PIL import Image
@@ -41,6 +52,20 @@ from src.storage import (
     save_config,
     validate_config,
 )
+from src.iot import GesturePublisher, LocalBroker, TrafficAnalyzer, create_bus
+from src.ui import theme as t
+from src.ui.iot_panel import IoTPanel
+from src.ui.widgets import (
+    FINGER_NAMES,
+    FINGER_STATE_TEXT,
+    GESTURE_GLYPHS,
+    Card,
+    HandGlyph,
+    MetricCard,
+    NavButton,
+    SignalScope,
+    StatusDot,
+)
 
 MODE_LABELS = {
     "Texto": "texto",
@@ -48,80 +73,40 @@ MODE_LABELS = {
     "Acciones": "acciones",
     "Global": "global",
 }
+MODE_NAMES = {value: key for key, value in MODE_LABELS.items()}
 
 MODE_HINTS = {
-    "texto": "Los gestos insertan caracteres o palabras en el editor.",
-    "comandos": "Los gestos navegan entre pestañas y enfocan el editor.",
-    "acciones": "Los gestos pausan, copian, limpian o exportan el texto.",
-    "global": (
-        "⚠ MODO GLOBAL: los gestos envían teclas reales al sistema operativo. "
-        "Úsalo con cuidado; puede afectar otras aplicaciones."
-    ),
+    "texto": "Los gestos escriben caracteres o palabras en el editor.",
+    "comandos": "Los gestos navegan entre las páginas y enfocan el editor.",
+    "acciones": "Los gestos pausan la cámara y copian, limpian o exportan el texto.",
+    "global": "Los gestos envían teclas reales al sistema operativo (diapositivas, "
+              "volumen). Puede afectar otras aplicaciones.",
 }
 
-STATE_STYLES = {
-    "Iniciando": ("CÁMARA: INICIANDO", "#475569"),
-    "Capturando": ("CÁMARA: ACTIVA", "#16a34a"),
-    "Pausado": ("CÁMARA: PAUSADA", "#ca8a04"),
-    "Error": ("CÁMARA: ERROR", "#dc2626"),
+PAGES = ("Operacion", "Catalogo", "Red", "Ayuda")
+PAGE_NAV = {
+    "Operacion": ("Operación", "Cámara y modos"),
+    "Catalogo": ("Catálogo", "Equivalencias"),
+    "Red": ("Red IoT", "MQTT y tráfico"),
+    "Ayuda": ("Ayuda", "Guía de uso"),
 }
-
-HELP_TEXT = """GESTIFY · AYUDA RÁPIDA
-
-1. QUÉ HACE
-Gestify captura video de la webcam, detecta 21 puntos de la mano con
-MediaPipe y clasifica 8 gestos estáticos. Cada gesto se traduce según el
-modo activo. Todo el procesamiento es local: el video no se envía a internet.
-
-2. MODOS DE OPERACIÓN
-• Texto: inserta la equivalencia de texto en el editor.
-• Comandos: navega por las pestañas de la aplicación.
-• Acciones: pausa/reanuda la cámara, copia, limpia o exporta el texto.
-• Global: envía teclas reales al sistema operativo (diapositivas, multimedia).
-
-3. MODO GLOBAL
-Antes de activarlo, Gestify pide confirmación. Las teclas configuradas son:
-• KEY_SPACE     → espacio (avanzar diapositiva)
-• KEY_LEFT      → flecha izquierda (diapositiva anterior)
-• KEY_RIGHT     → flecha derecha (siguiente diapositiva)
-• KEY_ENTER     → Enter
-• KEY_ESC       → Escape
-• VOLUME_UP     → subir volumen
-• VOLUME_DOWN   → bajar volumen
-• VOLUME_MUTE   → silenciar/activar sonido
-
-También se aceptan combinaciones como ctrl+s o alt+tab si se edita el JSON,
-pero el catálogo de fábrica usa los tokens anteriores.
-
-4. GESTOS
-• Mano Abierta: todos los dedos extendidos.
-• Puno Cerrado: todos los dedos flexionados.
-• Indice Arriba: solo el índice extendido hacia arriba.
-• Victoria: índice y medio extendidos y separados.
-• OK: pulgar e índice formando un círculo, resto extendido.
-• Pulgar Arriba: puño con el pulgar hacia arriba.
-• Pulgar Abajo: puño con el pulgar hacia abajo.
-• Pellizco: pulgar e índice juntos, resto flexionado.
-
-5. CATÁLOGO
-Puedes editar las equivalencias de los 4 modos. En el modo Texto:
-• Escribe \\n para representar un salto de línea.
-• Escribe ␠ para representar un espacio.
-En Comandos, Acciones y Global usa los tokens válidos; no se permiten valores
-duplicados dentro del mismo modo. Los cambios se guardan de forma atómica en
-config/gestures_config.json.
-
-6. CONSEJOS
-• Ilumina la mano de frente y evita contraluz fuerte.
-• Mantén la mano entre 30 y 100 cm de la cámara.
-• Espera a que la barra de estabilidad se complete (3 fotogramas).
-• Si un gesto se repite demasiado, retira la mano antes de volver a hacerlo.
-• Presiona "Reintentar" si la cámara se desconecta.
-
-7. PRIVACIDAD
-Los frames viven en memoria RAM y se descartan después de la inferencia.
-No se guardan videos ni se transmiten datos por la red.
-"""
+CAMERA_STATE_TEXT = {
+    "Iniciando": "Iniciando",
+    "Capturando": "Activa",
+    "Pausado": "Pausada",
+    "Error": "Error",
+}
+GESTURE_DESCRIPTIONS = {
+    "Mano Abierta": "Todos los dedos extendidos y separados.",
+    "Puno Cerrado": "Todos los dedos flexionados hacia la palma.",
+    "Indice Arriba": "Solo el índice extendido hacia arriba.",
+    "Victoria": "Índice y medio extendidos y separados.",
+    "OK": "Pulgar e índice forman un círculo; el resto extendido.",
+    "Pulgar Arriba": "Puño con el pulgar apuntando hacia arriba.",
+    "Pulgar Abajo": "Puño con el pulgar apuntando hacia abajo.",
+    "Pellizco": "Pulgar e índice juntos; el resto flexionado.",
+}
+LATENCY_LIMIT_MS = 1500.0  # RNF-002
 
 
 class GestifyApp(ctk.CTk):
@@ -129,19 +114,26 @@ class GestifyApp(ctk.CTk):
 
     def __init__(self) -> None:
         super().__init__()
+        ctk.set_appearance_mode("dark")
 
-        self.title("Gestify · Reconocimiento de gestos")
-        self.geometry("1240x800")
-        self.minsize(1120, 720)
-        self.configure(fg_color="#0b0f14")
+        self.title("Gestify · Escritura y control por gestos")
+        self.geometry("1340x840")
+        self.minsize(1240, 800)
+        self.configure(fg_color=t.BG)
 
         self.frame_queue: queue.Queue = queue.Queue(maxsize=1)
         self.status_queue: queue.Queue = queue.Queue(maxsize=60)
         self.gesture_queue: queue.Queue = queue.Queue(maxsize=20)
+        self._ui_queue: queue.Queue[Callable[[], None]] = queue.Queue()
 
         self._warnings: list[str] = []
         self.config_data = load_config(warnings=self._warnings)
         self.interpreter = Interpreter(self.config_data)
+        self.analyzer = TrafficAnalyzer(window_s=10.0)
+        self.publisher = GesturePublisher(LocalBroker(), self.analyzer)
+        self._use_mosquitto = False
+        self._last_confidence = 0.0
+        self._tick = 0
 
         self.worker: CameraWorker | None = None
         self.paused = True
@@ -149,10 +141,16 @@ class GestifyApp(ctk.CTk):
         self._current_image: Any | None = None
         self._last_error: str | None = None
         self._feedback_after_id: str | None = None
+        self._flash_after_id: str | None = None
         self._mode_label = "Texto"
+        self._current_page = "Operacion"
         self.catalog_vars: dict[str, dict[str, tk.StringVar]] = {}
+        self.pages: dict[str, ctk.CTkFrame] = {}
+        self.nav_buttons: dict[str, NavButton] = {}
 
         self._build_ui()
+        self._show_page("Operacion")
+        self._set_badge("Pausado")
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.after(33, self._poll)
 
@@ -161,303 +159,427 @@ class GestifyApp(ctk.CTk):
         if os.environ.get("GESTIFY_NO_AUTOSTART") != "1":
             self.after(150, self.start_camera)
 
-    # ------------------------------------------------------------------ UI
+    # ================================================================== UI
     def _build_ui(self) -> None:
-        self.grid_rowconfigure(1, weight=1)
-        self.grid_columnconfigure(0, weight=1)
+        self.grid_columnconfigure(1, weight=1)
+        self.grid_rowconfigure(0, weight=1)
 
-        header = ctk.CTkFrame(self, fg_color="transparent")
-        header.grid(row=0, column=0, sticky="ew", padx=24, pady=(18, 8))
+        self._build_sidebar()
+
+        content = ctk.CTkFrame(self, fg_color="transparent")
+        content.grid(row=0, column=1, sticky="nsew", padx=(24, 24), pady=(22, 10))
+        content.grid_columnconfigure(0, weight=1)
+        content.grid_rowconfigure(0, weight=1)
+        self._content = content
+
+        self.pages["Operacion"] = self._build_operation_page(content)
+        self.pages["Catalogo"] = self._build_catalog_page(content)
+        self.pages["Red"] = IoTPanel(
+            content,
+            self.analyzer,
+            topic_events=self.publisher.topic_events,
+            topic_status=self.publisher.topic_status,
+            on_toggle_publish=self._toggle_publish,
+            on_select_broker=self._select_broker,
+            on_send_test=self._send_test_message,
+        )
+        self.pages["Ayuda"] = self._build_help_page(content)
+        for page in self.pages.values():
+            page.grid(row=0, column=0, sticky="nsew")
+
+        status = ctk.CTkFrame(self, fg_color="transparent", height=30)
+        status.grid(row=1, column=1, sticky="ew", padx=24, pady=(0, 12))
+        status.grid_columnconfigure(0, weight=1)
+        self.feedback_label = ctk.CTkLabel(status, text="Listo.", font=t.font(12),
+                                           text_color=t.MUTED, anchor="w")
+        self.feedback_label.grid(row=0, column=0, sticky="w")
+        ctk.CTkLabel(status, text="Procesamiento local · el video no sale del equipo",
+                     font=t.font(11), text_color=t.SUBTLE).grid(row=0, column=1, sticky="e")
+
+    # ------------------------------------------------------------ sidebar
+    def _build_sidebar(self) -> None:
+        sidebar = ctk.CTkFrame(self, fg_color=t.SIDEBAR, corner_radius=0, width=250)
+        sidebar.grid(row=0, column=0, rowspan=2, sticky="nsw")
+        sidebar.grid_propagate(False)
+        sidebar.grid_columnconfigure(0, weight=1)
+        sidebar.grid_rowconfigure(2, weight=1)
+
+        brand = ctk.CTkFrame(sidebar, fg_color="transparent")
+        brand.grid(row=0, column=0, sticky="ew", padx=20, pady=(24, 26))
+        HandGlyph(brand, "Mano Abierta", size=42, bg=t.SIDEBAR).grid(row=0, column=0, rowspan=2,
+                                                                     padx=(0, 12))
+        ctk.CTkLabel(brand, text="Gestify", font=t.font(24, "bold"), text_color=t.TEXT,
+                     anchor="w").grid(row=0, column=1, sticky="sw")
+        ctk.CTkLabel(brand, text="escribe y controla con gestos", font=t.font(11),
+                     text_color=t.MUTED, anchor="w").grid(row=1, column=1, sticky="nw")
+
+        nav = ctk.CTkFrame(sidebar, fg_color="transparent")
+        nav.grid(row=1, column=0, sticky="ew", padx=12)
+        nav.grid_columnconfigure(0, weight=1)
+        for index, page in enumerate(PAGES):
+            title, caption = PAGE_NAV[page]
+            button = NavButton(nav, title, caption, command=lambda p=page: self._show_page(p))
+            button.grid(row=index, column=0, sticky="ew", pady=2)
+            self.nav_buttons[page] = button
+
+        info = ctk.CTkFrame(sidebar, fg_color="transparent")
+        info.grid(row=3, column=0, sticky="ew", padx=22, pady=(0, 18))
+        info.grid_columnconfigure(0, weight=1)
+        self.camera_status = StatusDot(info, "CÁMARA", "Pausada", t.AMBER)
+        self.camera_status.grid(row=0, column=0, sticky="w", pady=(0, 10))
+        self.mode_status = StatusDot(info, "MODO", "Texto", t.BLUE)
+        self.mode_status.grid(row=1, column=0, sticky="w", pady=(0, 10))
+        self.filter_status = StatusDot(info, "FILTRO DE SEÑAL", "One Euro activo", t.ACCENT)
+        self.filter_status.grid(row=2, column=0, sticky="w", pady=(0, 10))
+        self.network_status = StatusDot(info, "RED IoT", "Broker local", t.ACCENT)
+        self.network_status.grid(row=3, column=0, sticky="w", pady=(0, 18))
+
+        ctk.CTkFrame(info, height=1, fg_color=t.BORDER).grid(row=4, column=0, sticky="ew",
+                                                             pady=(0, 12))
+        ctk.CTkLabel(info, text="María José Cuadros Ortega\nMariana Zuluaga Yepes",
+                     font=t.font(11), text_color=t.MUTED, justify="left",
+                     anchor="w").grid(row=5, column=0, sticky="w")
+        ctk.CTkLabel(info, text="Ingeniería de Software I · UNAL 2026-2", font=t.font(10),
+                     text_color=t.SUBTLE, anchor="w").grid(row=6, column=0, sticky="w",
+                                                           pady=(4, 0))
+
+    def _show_page(self, page: str) -> None:
+        if page not in self.pages:
+            return
+        self._current_page = page
+        self.pages[page].tkraise()
+        if page == "Red":
+            self.pages["Red"].refresh()
+        for name, button in self.nav_buttons.items():
+            button.set_active(name == page)
+
+    def _page_header(self, master, title: str, subtitle: str, wrap: int = 820) -> ctk.CTkFrame:
+        header = ctk.CTkFrame(master, fg_color="transparent")
         header.grid_columnconfigure(0, weight=1)
+        ctk.CTkLabel(header, text=title, font=t.font(24, "bold"), text_color=t.TEXT,
+                     anchor="w").grid(row=0, column=0, sticky="w")
+        ctk.CTkLabel(header, text=subtitle, font=t.font(13), text_color=t.MUTED, anchor="w",
+                     justify="left", wraplength=wrap).grid(row=1, column=0, sticky="w",
+                                                          pady=(2, 0))
+        return header
 
-        ctk.CTkLabel(
-            header,
-            text="GESTIFY",
-            font=ctk.CTkFont(size=30, weight="bold"),
-            text_color="#f8fafc",
-        ).grid(row=0, column=0, sticky="w")
+    # ---------------------------------------------------------- operación
+    def _build_operation_page(self, master) -> ctk.CTkFrame:
+        page = ctk.CTkFrame(master, fg_color="transparent")
+        page.grid_columnconfigure(0, weight=0)
+        page.grid_columnconfigure(1, weight=1)
+        page.grid_rowconfigure(1, weight=1)
 
-        ctk.CTkLabel(
-            header,
-            text="Reconocimiento e interpretación de gestos en tiempo real · 100% local",
-            font=ctk.CTkFont(size=13),
-            text_color="#94a3b8",
-        ).grid(row=1, column=0, sticky="w", pady=(2, 0))
+        self._page_header(
+            page, "Operación",
+            "Muestra un gesto frente a la cámara y mantenlo hasta que la barra de "
+            "estabilidad se llene.",
+        ).grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 14))
 
-        self.camera_badge = ctk.CTkLabel(
-            header,
-            text="CÁMARA: INICIANDO",
-            font=ctk.CTkFont(size=12, weight="bold"),
-            text_color="#ffffff",
-            fg_color="#475569",
-            corner_radius=10,
-            padx=12,
-            pady=6,
-        )
-        self.camera_badge.grid(row=0, column=1, rowspan=2, sticky="e")
+        # Columna izquierda: video y controles de cámara
+        left = ctk.CTkFrame(page, fg_color="transparent")
+        left.grid(row=1, column=0, sticky="nsw", padx=(0, 16))
 
-        self.tabview = ctk.CTkTabview(
-            self,
-            fg_color="#0f172a",
-            segmented_button_selected_color="#2563eb",
-            segmented_button_selected_hover_color="#1d4ed8",
-        )
-        self.tabview.grid(row=1, column=0, sticky="nsew", padx=18, pady=(0, 18))
-        self.tabview.add("Operacion")
-        self.tabview.add("Catalogo")
-        self.tabview.add("Ayuda")
-
-        self._build_operation_tab(self.tabview.tab("Operacion"))
-        self._build_catalog_tab(self.tabview.tab("Catalogo"))
-        self._build_help_tab(self.tabview.tab("Ayuda"))
-
-    def _build_operation_tab(self, tab: ctk.CTkFrame) -> None:
-        tab.grid_columnconfigure(0, weight=3)
-        tab.grid_columnconfigure(1, weight=2)
-        tab.grid_rowconfigure(0, weight=1)
-
-        video_card = ctk.CTkFrame(tab, fg_color="#111827", corner_radius=14)
-        video_card.grid(row=0, column=0, sticky="nsew", padx=(8, 6), pady=8)
-        video_card.grid_columnconfigure(0, weight=1)
-        video_card.grid_rowconfigure(0, weight=1)
-
+        self.video_card = ctk.CTkFrame(left, fg_color=t.SURFACE, corner_radius=t.RADIUS,
+                                       border_width=2, border_color=t.BORDER)
+        self.video_card.grid(row=0, column=0, sticky="n")
         self.video_label = ctk.CTkLabel(
-            video_card,
-            text="Esperando cámara...",
-            width=640,
-            height=480,
-            fg_color="#020617",
-            corner_radius=10,
-            font=ctk.CTkFont(size=16),
-            text_color="#64748b",
+            self.video_card, text="Cámara en pausa\nPulsa «Iniciar cámara» para empezar",
+            width=576, height=432, fg_color=t.BG, corner_radius=t.RADIUS_SMALL,
+            font=t.font(15), text_color=t.SUBTLE,
         )
-        self.video_label.grid(row=0, column=0, padx=12, pady=(12, 6))
+        self.video_label.grid(row=0, column=0, padx=8, pady=8)
+        self.live_chip = ctk.CTkLabel(self.video_card, text="  EN PAUSA  ", font=t.font(10, "bold"),
+                                      fg_color=t.SURFACE_ALT, text_color=t.AMBER, corner_radius=6)
+        self.live_chip.place(x=22, y=22)
+        self.gesture_chip = ctk.CTkLabel(self.video_card, text="", font=t.font(16, "bold"),
+                                         fg_color=t.SURFACE_ALT, text_color=t.TEXT,
+                                         corner_radius=8)
 
-        status_frame = ctk.CTkFrame(video_card, fg_color="transparent")
-        status_frame.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 4))
-        for column in range(3):
-            status_frame.grid_columnconfigure(column, weight=1)
-
-        self.fps_label = ctk.CTkLabel(
-            status_frame, text="FPS: --", font=ctk.CTkFont(size=13, weight="bold")
-        )
-        self.fps_label.grid(row=0, column=0, sticky="w")
-        self.gesture_label = ctk.CTkLabel(
-            status_frame, text="Gesto: --", font=ctk.CTkFont(size=13, weight="bold")
-        )
-        self.gesture_label.grid(row=0, column=1)
-        self.confidence_label = ctk.CTkLabel(
-            status_frame, text="Confianza: --", font=ctk.CTkFont(size=13, weight="bold")
-        )
-        self.confidence_label.grid(row=0, column=2, sticky="e")
-
-        stability_frame = ctk.CTkFrame(video_card, fg_color="transparent")
-        stability_frame.grid(row=2, column=0, sticky="ew", padx=12, pady=(0, 4))
-        stability_frame.grid_columnconfigure(0, weight=1)
-        self.stability_bar = ctk.CTkProgressBar(
-            stability_frame, height=8, progress_color="#38bdf8"
-        )
-        self.stability_bar.grid(row=0, column=0, sticky="ew", padx=(0, 8))
-        self.stability_bar.set(0)
-        self.stability_label = ctk.CTkLabel(
-            stability_frame, text="Estabilidad: 0%", font=ctk.CTkFont(size=12)
-        )
-        self.stability_label.grid(row=0, column=1, sticky="e")
-
-        controls = ctk.CTkFrame(video_card, fg_color="transparent")
-        controls.grid(row=3, column=0, sticky="ew", padx=12, pady=(4, 12))
+        controls = ctk.CTkFrame(left, fg_color="transparent")
+        controls.grid(row=1, column=0, sticky="ew", pady=(12, 0))
         controls.grid_columnconfigure(2, weight=1)
-
-        self.camera_button = ctk.CTkButton(
-            controls,
-            text="Pausar cámara",
-            width=150,
-            command=self.toggle_camera,
-            fg_color="#2563eb",
-            hover_color="#1d4ed8",
-        )
+        self.camera_button = t.primary_button(controls, "Iniciar cámara", self.toggle_camera,
+                                              width=150)
         self.camera_button.grid(row=0, column=0, padx=(0, 8))
-
-        self.retry_button = ctk.CTkButton(
-            controls,
-            text="Reintentar",
-            width=110,
-            command=self.start_camera,
-            fg_color="#334155",
-            hover_color="#475569",
-        )
+        self.retry_button = t.secondary_button(controls, "Reintentar", self.start_camera,
+                                               width=110)
         self.retry_button.grid(row=0, column=1)
 
-        control_card = ctk.CTkFrame(tab, fg_color="#111827", corner_radius=14)
-        control_card.grid(row=0, column=1, sticky="nsew", padx=(6, 8), pady=8)
-        control_card.grid_columnconfigure(0, weight=1)
-        control_card.grid_rowconfigure(4, weight=1)
+        camera_index = int(self.config_data["system_config"].get("camera_index", 0))
+        self.camera_var = tk.StringVar(value=f"Cámara {camera_index}")
+        self.camera_menu = ctk.CTkOptionMenu(
+            controls, variable=self.camera_var, values=[f"Cámara {i}" for i in range(4)],
+            command=self._on_camera_select, width=130, height=36, corner_radius=t.RADIUS_SMALL,
+            fg_color=t.SURFACE_ALT, button_color=t.SURFACE_HOVER,
+            button_hover_color=t.BORDER, dropdown_fg_color=t.SURFACE_ALT,
+            text_color=t.TEXT, font=t.font(12),
+        )
+        self.camera_menu.grid(row=0, column=3, padx=(8, 8))
+        self.detect_button = t.secondary_button(controls, "Detectar", self._detect_cameras,
+                                                width=90)
+        self.detect_button.grid(row=0, column=4)
 
-        ctk.CTkLabel(
-            control_card,
-            text="Modo de operación",
-            font=ctk.CTkFont(size=13, weight="bold"),
-            text_color="#cbd5e1",
-        ).grid(row=0, column=0, sticky="w", padx=14, pady=(14, 4))
+        scope_card = Card(left)
+        scope_card.grid(row=2, column=0, sticky="ew", pady=(12, 0))
+        top = ctk.CTkFrame(scope_card, fg_color="transparent")
+        top.grid(row=0, column=0, sticky="ew", padx=16, pady=(12, 6))
+        top.grid_columnconfigure(1, weight=1)
+        ctk.CTkLabel(top, text="Señal", font=t.font(14, "bold"), text_color=t.TEXT).grid(
+            row=0, column=0, sticky="w")
+        legend = ctk.CTkFrame(top, fg_color="transparent")
+        legend.grid(row=0, column=1, sticky="w", padx=12)
+        ctk.CTkLabel(legend, text="● confianza", font=t.font(11),
+                     text_color=t.ACCENT).grid(row=0, column=0, padx=(0, 10))
+        ctk.CTkLabel(legend, text="● estabilidad", font=t.font(11),
+                     text_color=t.BLUE).grid(row=0, column=1)
+        self.noise_label = ctk.CTkLabel(top, text="Ruido: —", font=t.font(11),
+                                        text_color=t.MUTED)
+        self.noise_label.grid(row=0, column=2, sticky="e", padx=(0, 12))
+        self.filter_switch = ctk.CTkSwitch(top, text="Filtro One Euro", font=t.font(12),
+                                           text_color=t.TEXT, progress_color=t.ACCENT,
+                                           command=self._toggle_filter)
+        self.filter_switch.grid(row=0, column=3, sticky="e")
+        self.filter_switch.select()
+        self.scope = SignalScope(scope_card, width=558, height=86)
+        self.scope.grid(row=1, column=0, sticky="ew", padx=16, pady=(0, 14))
+
+        # Columna derecha: métricas, modo y editor
+        right = ctk.CTkFrame(page, fg_color="transparent")
+        right.grid(row=1, column=1, sticky="nsew")
+        right.grid_columnconfigure((0, 1), weight=1)
+        right.grid_rowconfigure(3, weight=1)
+
+        self.m_gesture = MetricCard(right, "Gesto", "—", "esperando mano")
+        self.m_gesture.grid(row=0, column=0, sticky="ew", padx=(0, 6), pady=(0, 12))
+        self.m_confidence = MetricCard(right, "Confianza", "—", "umbral 80 %")
+        self.m_confidence.grid(row=0, column=1, sticky="ew", padx=(6, 0), pady=(0, 12))
+        self.m_fps = MetricCard(right, "Fotogramas", "—", "objetivo ≥ 12 FPS")
+        self.m_fps.grid(row=1, column=0, sticky="ew", padx=(0, 6), pady=(0, 12))
+        self.m_latency = MetricCard(right, "Latencia", "—", "gesto → acción ≤ 1,5 s")
+        self.m_latency.grid(row=1, column=1, sticky="ew", padx=(6, 0), pady=(0, 12))
+
+        mode_card = Card(right, title="Modo de interpretación")
+        mode_card.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(0, 12))
+        stab = ctk.CTkFrame(mode_card, fg_color="transparent")
+        stab.grid(row=mode_card.body_row, column=0, sticky="ew", padx=16, pady=(10, 0))
+        stab.grid_columnconfigure(0, weight=1)
+        self.stability_bar = ctk.CTkProgressBar(stab, height=8, corner_radius=4,
+                                                fg_color=t.SURFACE_ALT, progress_color=t.ACCENT)
+        self.stability_bar.grid(row=0, column=0, sticky="ew", padx=(0, 10))
+        self.stability_bar.set(0)
+        self.stability_label = ctk.CTkLabel(stab, text="Estabilidad 0 %", font=t.font(11),
+                                            text_color=t.MUTED, width=100, anchor="e")
+        self.stability_label.grid(row=0, column=1, sticky="e")
 
         self.mode_selector = ctk.CTkSegmentedButton(
-            control_card,
-            values=list(MODE_LABELS.keys()),
-            command=self._on_mode_change,
-            font=ctk.CTkFont(size=12),
+            mode_card, values=list(MODE_LABELS.keys()), command=self._on_mode_change,
+            font=t.font(12), height=34, corner_radius=t.RADIUS_SMALL,
+            fg_color=t.SURFACE_ALT, unselected_color=t.SURFACE_ALT,
+            unselected_hover_color=t.SURFACE_HOVER, selected_color=t.ACCENT_STRONG,
+            selected_hover_color=t.ACCENT_STRONG, text_color=t.TEXT,
         )
-        self.mode_selector.grid(row=1, column=0, sticky="ew", padx=14, pady=(0, 4))
+        self.mode_selector.grid(row=mode_card.body_row + 1, column=0, sticky="ew", padx=16,
+                                pady=(12, 6))
         self.mode_selector.set("Texto")
+        self.mode_hint = ctk.CTkLabel(mode_card, text=MODE_HINTS["texto"], font=t.font(12),
+                                      text_color=t.MUTED, wraplength=440, justify="left",
+                                      anchor="w")
+        self.mode_hint.grid(row=mode_card.body_row + 2, column=0, sticky="ew", padx=16,
+                            pady=(0, 14))
 
-        self.mode_hint = ctk.CTkLabel(
-            control_card,
-            text=MODE_HINTS["texto"],
-            font=ctk.CTkFont(size=12),
-            text_color="#94a3b8",
-            wraplength=360,
-            justify="left",
+        editor = Card(right, title="Texto reconocido")
+        editor.grid(row=3, column=0, columnspan=2, sticky="nsew")
+        editor.grid_rowconfigure(editor.body_row, weight=1)
+        self.textbox = ctk.CTkTextbox(editor, wrap="word", font=t.font(16), fg_color=t.BG,
+                                      text_color=t.TEXT, border_width=1, border_color=t.BORDER,
+                                      corner_radius=t.RADIUS_SMALL)
+        self.textbox.grid(row=editor.body_row, column=0, sticky="nsew", padx=16, pady=(10, 10))
+        buttons = ctk.CTkFrame(editor, fg_color="transparent")
+        buttons.grid(row=editor.body_row + 1, column=0, sticky="ew", padx=16, pady=(0, 16))
+        buttons.grid_columnconfigure((0, 1, 2), weight=1)
+        self.copy_button = t.secondary_button(buttons, "Copiar", self._copy_text)
+        self.copy_button.grid(row=0, column=0, sticky="ew", padx=(0, 5))
+        self.clear_button = t.secondary_button(buttons, "Limpiar", self._clear_text)
+        self.clear_button.grid(row=0, column=1, sticky="ew", padx=5)
+        self.export_button = t.primary_button(buttons, "Exportar .txt", self._export_text)
+        self.export_button.grid(row=0, column=2, sticky="ew", padx=(5, 0))
+        return page
+
+    # ----------------------------------------------------------- catálogo
+    def _build_catalog_page(self, master) -> ctk.CTkFrame:
+        page = ctk.CTkFrame(master, fg_color="transparent")
+        page.grid_columnconfigure(0, weight=1)
+        page.grid_rowconfigure(1, weight=1)
+
+        header = self._page_header(
+            page, "Catálogo de gestos",
+            "Asigna qué hace cada gesto en cada modo. En Texto usa \\n para salto de línea "
+            "y ␠ para espacio. No se permiten valores repetidos dentro de un mismo modo.",
+            wrap=640,
         )
-        self.mode_hint.grid(row=2, column=0, sticky="w", padx=14, pady=(0, 8))
+        header.grid(row=0, column=0, sticky="ew", pady=(0, 14))
+        actions = ctk.CTkFrame(header, fg_color="transparent")
+        actions.grid(row=0, column=1, rowspan=2, sticky="e")
+        t.danger_button(actions, "Restaurar fábrica", self._reset_catalog).grid(
+            row=0, column=0, padx=(0, 8))
+        t.primary_button(actions, "Guardar catálogo", self._save_catalog, width=160).grid(
+            row=0, column=1)
 
-        ctk.CTkLabel(
-            control_card,
-            text="Texto reconocido",
-            font=ctk.CTkFont(size=13, weight="bold"),
-            text_color="#cbd5e1",
-        ).grid(row=3, column=0, sticky="w", padx=14)
+        table = Card(page)
+        table.grid(row=1, column=0, sticky="nsew")
+        table.grid_rowconfigure(0, weight=1)
+        scroll = ctk.CTkScrollableFrame(table, fg_color="transparent")
+        scroll.grid(row=0, column=0, sticky="nsew", padx=8, pady=8)
+        self._catalog_scroll = scroll
 
-        self.textbox = ctk.CTkTextbox(
-            control_card,
-            wrap="word",
-            height=270,
-            font=ctk.CTkFont(size=15),
-        )
-        self.textbox.grid(row=4, column=0, sticky="nsew", padx=14, pady=(4, 8))
+        headers = ["Gesto", "Texto", "Comandos", "Acciones", "Global", ""]
+        weights = [3, 2, 3, 3, 3, 0]
+        for column, (title, weight) in enumerate(zip(headers, weights)):
+            scroll.grid_columnconfigure(column, weight=weight)
+            ctk.CTkLabel(scroll, text=title.upper(), font=t.font(10, "bold"),
+                         text_color=t.SUBTLE, anchor="w").grid(row=0, column=column, sticky="ew",
+                                                               padx=6, pady=(4, 8))
 
-        buttons = ctk.CTkFrame(control_card, fg_color="transparent")
-        buttons.grid(row=5, column=0, sticky="ew", padx=14, pady=(0, 8))
-        for column in range(3):
-            buttons.grid_columnconfigure(column, weight=1)
-
-        self.copy_button = ctk.CTkButton(
-            buttons, text="Copiar", command=self._copy_text, fg_color="#334155"
-        )
-        self.copy_button.grid(row=0, column=0, padx=(0, 4), sticky="ew")
-        self.clear_button = ctk.CTkButton(
-            buttons, text="Limpiar", command=self._clear_text, fg_color="#475569"
-        )
-        self.clear_button.grid(row=0, column=1, padx=4, sticky="ew")
-        self.export_button = ctk.CTkButton(
-            buttons, text="Exportar .TXT", command=self._export_text, fg_color="#16a34a"
-        )
-        self.export_button.grid(row=0, column=2, padx=(4, 0), sticky="ew")
-
-        self.feedback_label = ctk.CTkLabel(
-            control_card,
-            text="Listo.",
-            font=ctk.CTkFont(size=12),
-            text_color="#94a3b8",
-            wraplength=360,
-            justify="left",
-        )
-        self.feedback_label.grid(row=6, column=0, sticky="w", padx=14, pady=(0, 14))
-
-    def _build_catalog_tab(self, tab: ctk.CTkFrame) -> None:
-        tab.grid_columnconfigure(0, weight=1)
-        tab.grid_rowconfigure(1, weight=1)
-
-        ctk.CTkLabel(
-            tab,
-            text=(
-                "Edita las equivalencias de cada gesto. En Texto, usa \\n para "
-                "salto de línea y ␠ para un espacio. No se permiten comandos, "
-                "acciones ni teclas globales duplicadas dentro del mismo modo."
-            ),
-            font=ctk.CTkFont(size=12),
-            text_color="#94a3b8",
-            wraplength=1050,
-            justify="left",
-        ).grid(row=0, column=0, sticky="w", padx=12, pady=(10, 4))
-
-        scroll = ctk.CTkScrollableFrame(tab, fg_color="#111827", corner_radius=12)
-        scroll.grid(row=1, column=0, sticky="nsew", padx=8, pady=4)
-        for column in range(5):
-            scroll.grid_columnconfigure(column, weight=1)
-
-        headers = ["Gesto", "Texto", "Comandos", "Acciones", "Global"]
-        for column, header in enumerate(headers):
-            ctk.CTkLabel(
-                scroll,
-                text=header,
-                font=ctk.CTkFont(size=12, weight="bold"),
-                text_color="#cbd5e1",
-            ).grid(row=0, column=column, padx=4, pady=(6, 8), sticky="ew")
-
+        options = {
+            "comandos": sorted(VALID_COMMANDS),
+            "acciones": sorted(VALID_ACTIONS),
+            "global": sorted(VALID_GLOBAL_ACTIONS),
+        }
         for row, gesture in enumerate(self.config_data["gestures"], start=1):
-            ctk.CTkLabel(
-                scroll,
-                text=gesture["nombre"],
-                font=ctk.CTkFont(size=12, weight="bold"),
-                anchor="w",
-            ).grid(row=row, column=0, padx=4, pady=3, sticky="ew")
+            name = gesture["nombre"]
+            cell = ctk.CTkFrame(scroll, fg_color="transparent")
+            cell.grid(row=row, column=0, sticky="ew", padx=6, pady=5)
+            HandGlyph(cell, name, size=34, bg=t.SURFACE).grid(row=0, column=0, padx=(0, 10))
+            ctk.CTkLabel(cell, text=name, font=t.font(13, "bold"), text_color=t.TEXT,
+                         anchor="w").grid(row=0, column=1, sticky="w")
 
             variables: dict[str, tk.StringVar] = {}
             for column, mode in enumerate(MODES, start=1):
-                variable = tk.StringVar(
-                    value=self._display_value(
-                        mode, gesture["equivalencias"].get(mode) or ""
-                    )
-                )
-                entry = ctk.CTkEntry(scroll, textvariable=variable, width=150)
-                entry.grid(row=row, column=column, padx=4, pady=3, sticky="ew")
+                value = self._display_value(mode, gesture["equivalencias"].get(mode) or "")
+                variable = tk.StringVar(value=value)
+                if mode == "texto":
+                    widget = ctk.CTkEntry(scroll, textvariable=variable, height=32,
+                                          corner_radius=8, fg_color=t.BG, border_color=t.BORDER,
+                                          text_color=t.TEXT, font=t.font(12))
+                elif mode == "global":
+                    widget = ctk.CTkComboBox(scroll, variable=variable, values=options[mode],
+                                             height=32, corner_radius=8, fg_color=t.BG,
+                                             border_color=t.BORDER, button_color=t.SURFACE_ALT,
+                                             dropdown_fg_color=t.SURFACE_ALT,
+                                             text_color=t.TEXT, font=t.font(12))
+                else:
+                    widget = ctk.CTkOptionMenu(scroll, variable=variable, values=options[mode],
+                                               height=32, corner_radius=8, fg_color=t.BG,
+                                               button_color=t.SURFACE_ALT,
+                                               button_hover_color=t.SURFACE_HOVER,
+                                               dropdown_fg_color=t.SURFACE_ALT,
+                                               text_color=t.TEXT, font=t.font(12),
+                                               dynamic_resizing=False)
+                widget.grid(row=row, column=column, sticky="ew", padx=6, pady=5)
                 variables[mode] = variable
-            self.catalog_vars[gesture["nombre"]] = variables
+            self.catalog_vars[name] = variables
 
-        actions = ctk.CTkFrame(tab, fg_color="transparent")
-        actions.grid(row=2, column=0, sticky="ew", padx=8, pady=(4, 4))
-        actions.grid_columnconfigure(2, weight=1)
+            ctk.CTkButton(scroll, text="Ver", width=48, height=30, corner_radius=8,
+                          fg_color="transparent", hover_color=t.SURFACE_HOVER, border_width=1,
+                          border_color=t.BORDER, text_color=t.MUTED, font=t.font(12),
+                          command=lambda n=name: self._show_gesture_detail(n)).grid(
+                row=row, column=len(MODES) + 1, padx=6, pady=5)
+        return page
 
-        ctk.CTkButton(
-            actions,
-            text="Guardar catálogo",
-            command=self._save_catalog,
-            fg_color="#16a34a",
-            hover_color="#15803d",
-            width=170,
-        ).grid(row=0, column=0, padx=(0, 8))
+    # -------------------------------------------------------------- ayuda
+    def _build_help_page(self, master) -> ctk.CTkFrame:
+        # El marco desplazable va dentro de un contenedor normal para que
+        # tkraise() funcione al cambiar de página.
+        container = ctk.CTkFrame(master, fg_color="transparent")
+        container.grid_columnconfigure(0, weight=1)
+        container.grid_rowconfigure(0, weight=1)
+        page = ctk.CTkScrollableFrame(container, fg_color="transparent")
+        page.grid(row=0, column=0, sticky="nsew")
+        page.grid_columnconfigure((0, 1), weight=1)
 
-        ctk.CTkButton(
-            actions,
-            text="Restaurar fábrica",
-            command=self._reset_catalog,
-            fg_color="#dc2626",
-            hover_color="#b91c1c",
-            width=170,
-        ).grid(row=0, column=1)
+        self._page_header(
+            page, "Ayuda",
+            "Gestify reconoce 8 gestos estáticos con la cámara y los convierte en texto, "
+            "comandos, acciones o teclas del sistema, sin tocar el teclado ni el mouse.",
+        ).grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 14))
 
-        ctk.CTkLabel(
-            tab,
-            text=(
-                "Comandos válidos: " + ", ".join(sorted(VALID_COMMANDS)) + "\n"
-                "Acciones válidas: " + ", ".join(sorted(VALID_ACTIONS)) + "\n"
-                "Global válido: " + ", ".join(sorted(VALID_GLOBAL_ACTIONS))
-            ),
-            font=ctk.CTkFont(size=11),
-            text_color="#64748b",
-            wraplength=1050,
-            justify="left",
-        ).grid(row=3, column=0, sticky="w", padx=12, pady=(2, 10))
+        steps = Card(page, title="Cómo empezar")
+        steps.grid(row=1, column=0, sticky="nsew", padx=(0, 8), pady=(0, 14))
+        for index, text in enumerate((
+            "Pulsa «Iniciar cámara» en Operación (o elige otra cámara en la lista).",
+            "Ubica la mano a 30–100 cm, con luz de frente y sin contraluz.",
+            "Elige el modo y mantén el gesto hasta que la barra de estabilidad se llene.",
+            "Para repetir un gesto, retira la mano y vuelve a mostrarlo.",
+        ), start=1):
+            self._help_line(steps, steps.body_row + index - 1, f"{index}", text)
 
-    def _build_help_tab(self, tab: ctk.CTkFrame) -> None:
-        tab.grid_columnconfigure(0, weight=1)
-        tab.grid_rowconfigure(0, weight=1)
+        modes = Card(page, title="Modos de interpretación")
+        modes.grid(row=1, column=1, sticky="nsew", padx=(8, 0), pady=(0, 14))
+        for index, (label, mode) in enumerate(MODE_LABELS.items()):
+            self._help_line(modes, modes.body_row + index, label, MODE_HINTS[mode])
 
-        help_box = ctk.CTkTextbox(tab, wrap="word", font=ctk.CTkFont(size=13))
-        help_box.grid(row=0, column=0, sticky="nsew", padx=8, pady=8)
-        help_box.insert("1.0", HELP_TEXT)
-        help_box.configure(state="disabled")
+        gestures = Card(page, title="Los 8 gestos")
+        gestures.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(0, 14))
+        grid = ctk.CTkFrame(gestures, fg_color="transparent")
+        grid.grid(row=gestures.body_row, column=0, sticky="ew", padx=12, pady=(10, 14))
+        grid.grid_columnconfigure((0, 1, 2, 3), weight=1, uniform="g")
+        for index, name in enumerate(GESTURE_GLYPHS):
+            cell = ctk.CTkFrame(grid, fg_color=t.SURFACE_ALT, corner_radius=t.RADIUS_SMALL)
+            cell.grid(row=index // 4, column=index % 4, sticky="nsew", padx=4, pady=4)
+            cell.grid_columnconfigure(0, weight=1)
+            HandGlyph(cell, name, size=60, bg=t.SURFACE_ALT).grid(row=0, column=0, pady=(12, 4))
+            ctk.CTkLabel(cell, text=name, font=t.font(13, "bold"), text_color=t.TEXT).grid(
+                row=1, column=0)
+            ctk.CTkLabel(cell, text=GESTURE_DESCRIPTIONS[name], font=t.font(11),
+                         text_color=t.MUTED, wraplength=200, justify="center").grid(
+                row=2, column=0, padx=8, pady=(0, 12))
 
-    # ------------------------------------------------------------ cámara/UI
+        tips = Card(page, title="Procesamiento de la señal")
+        tips.grid(row=3, column=0, sticky="nsew", padx=(0, 8))
+        for index, text in enumerate((
+            "Cada coordenada de la mano se trata como una señal muestreada a ~15 Hz.",
+            "Un filtro One Euro (pasa-bajos adaptativo) elimina el temblor sin agregar retardo.",
+            "El osciloscopio muestra la confianza y la estabilidad frente al umbral de 0,80.",
+            "La reducción de ruido se mide en dB comparando la señal cruda y la filtrada.",
+        )):
+            self._help_line(tips, tips.body_row + index, "•", text)
+
+        privacy = Card(page, title="Privacidad y seguridad")
+        privacy.grid(row=3, column=1, sticky="nsew", padx=(8, 0))
+        for index, text in enumerate((
+            "Los fotogramas solo viven en memoria RAM y se descartan tras la inferencia.",
+            "No se guarda video; por MQTT solo viaja el nombre del gesto y solo a localhost.",
+            "El Modo Global pide confirmación porque envía teclas reales.",
+            "Los gestos de acciones se ignoran mientras editas el catálogo.",
+        )):
+            self._help_line(privacy, privacy.body_row + index, "•", text)
+
+        network = Card(page, title="Red IoT (MQTT)")
+        network.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(14, 0))
+        for index, text in enumerate((
+            "Cada gesto reconocido se publica en gestify/gestify-01/gesto como JSON, con QoS 1.",
+            "Otra aplicación puede suscribirse (por ejemplo: mosquitto_sub -t \"gestify/#\") "
+            "y reaccionar a los gestos.",
+            "Sin Mosquitto se usa un broker interno; con Mosquitto instalado elige "
+            "«Mosquitto (localhost:1883)».",
+            "La página Red IoT mide throughput, latencia, jitter y la eficiencia del protocolo.",
+        )):
+            self._help_line(network, network.body_row + index, "•", text)
+        return container
+
+    @staticmethod
+    def _help_line(card: Card, row: int, bullet: str, text: str) -> None:
+        line = ctk.CTkFrame(card, fg_color="transparent")
+        line.grid(row=row, column=0, sticky="ew", padx=16, pady=(8, 0))
+        line.grid_columnconfigure(1, weight=1)
+        ctk.CTkLabel(line, text=bullet, font=t.font(12, "bold"), text_color=t.ACCENT,
+                     width=86 if len(bullet) > 2 else 22, anchor="nw").grid(row=0, column=0, sticky="nw")
+        ctk.CTkLabel(line, text=text, font=t.font(12), text_color=t.MUTED, anchor="w",
+                     justify="left", wraplength=360).grid(row=0, column=1, sticky="w")
+        card.grid_rowconfigure(row + 1, minsize=12)
+
+    # =========================================================== cámara
     def start_camera(self) -> None:
         if self._closing:
             return
@@ -478,6 +600,7 @@ class GestifyApp(ctk.CTk):
             confidence_threshold=float(config.get("confidence_threshold", 0.80)),
             debounce_ms=int(config.get("debounce_ms", 1000)),
             stability_frames=int(config.get("stability_frames", 3)),
+            filter_enabled=bool(self.filter_switch.get()),
         )
         self.worker.start()
         self.paused = False
@@ -494,6 +617,7 @@ class GestifyApp(ctk.CTk):
         self.paused = True
         self.camera_button.configure(text="Reanudar cámara")
         self._set_badge("Pausado")
+        self.gesture_chip.place_forget()
         self._flash("Cámara pausada. Puedes seguir editando el texto o el catálogo.")
 
     def toggle_camera(self) -> None:
@@ -501,6 +625,50 @@ class GestifyApp(ctk.CTk):
             self.start_camera()
         else:
             self.pause_camera()
+
+    def _on_camera_select(self, label: str) -> None:
+        """RF-003: cambia la fuente de video y reinicia el pipeline."""
+
+        try:
+            index = int(label.split()[-1])
+        except (ValueError, IndexError):
+            return
+        new_config = deepcopy(self.config_data)
+        new_config["system_config"]["camera_index"] = index
+        try:
+            save_config(new_config)
+        except (ConfigError, OSError) as exc:
+            self._flash(f"No se pudo guardar la cámara: {exc}", error=True)
+            return
+        self.config_data = new_config
+        self.interpreter.update_config(new_config)
+        if not self.paused:
+            self.pause_camera()
+            self.start_camera()
+        self._flash(f"Fuente de video: cámara {index}.")
+
+    def _detect_cameras(self) -> None:
+        if not self.paused:
+            self._flash("Pausa la cámara antes de detectar dispositivos.", error=True)
+            return
+        self.detect_button.configure(state="disabled", text="Buscando…")
+
+        def work() -> None:
+            found = CameraWorker.list_cameras()
+            self._ui_queue.put(lambda: self._on_cameras_detected(found))
+
+        threading.Thread(target=work, name="GestifyCameraScan", daemon=True).start()
+
+    def _on_cameras_detected(self, found: list[int]) -> None:
+        self.detect_button.configure(state="normal", text="Detectar")
+        if not found:
+            self._flash("No se encontró ninguna cámara disponible.", error=True)
+            return
+        self.camera_menu.configure(values=[f"Cámara {i}" for i in found])
+        if self.camera_var.get() not in [f"Cámara {i}" for i in found]:
+            self.camera_var.set(f"Cámara {found[0]}")
+            self._on_camera_select(self.camera_var.get())
+        self._flash(f"Cámaras disponibles: {', '.join(str(i) for i in found)}.")
 
     def _clear_queues(self, keep_frame: bool = False) -> None:
         queues = [self.status_queue, self.gesture_queue]
@@ -513,6 +681,7 @@ class GestifyApp(ctk.CTk):
                 except queue.Empty:
                     break
 
+    # ============================================================ ciclo
     def _poll(self) -> None:
         if self._closing:
             return
@@ -535,10 +704,23 @@ class GestifyApp(ctk.CTk):
 
         while True:
             try:
-                gesture = self.gesture_queue.get_nowait()
+                event = self.gesture_queue.get_nowait()
             except queue.Empty:
                 break
-            self._handle_gesture(gesture)
+            self._handle_gesture(event)
+
+        while True:
+            try:
+                callback = self._ui_queue.get_nowait()
+            except queue.Empty:
+                break
+            callback()
+
+        self._tick += 1
+        if self._current_page == "Red" and self._tick % 8 == 0:
+            self.pages["Red"].refresh()
+        if self._tick % 30 == 0:
+            self._refresh_network_status()
 
         self.after(33, self._poll)
 
@@ -548,9 +730,7 @@ class GestifyApp(ctk.CTk):
         except Exception as exc:
             self._flash(f"No se pudo renderizar el frame: {exc}", error=True)
             return
-        ctk_image = ctk.CTkImage(
-            light_image=image, dark_image=image, size=(640, 480)
-        )
+        ctk_image = ctk.CTkImage(light_image=image, dark_image=image, size=(576, 432))
         self.video_label.configure(image=ctk_image, text="")
         self._current_image = ctk_image
 
@@ -576,32 +756,48 @@ class GestifyApp(ctk.CTk):
         fps = float(status.get("fps", 0.0) or 0.0)
         gesture = status.get("gesture") or NO_GESTURE
         confidence = float(status.get("confidence", 0.0) or 0.0)
+        if confidence:
+            self._last_confidence = confidence
         stability = float(status.get("stability", 0.0) or 0.0)
 
-        self.fps_label.configure(text=f"FPS: {fps:.1f}")
-        self.gesture_label.configure(
-            text=f"Gesto: {gesture if gesture != NO_GESTURE else '—'}"
-        )
-        self.confidence_label.configure(
-            text=f"Confianza: {confidence * 100:.0f}%" if confidence else "Confianza: —"
-        )
-        self.stability_bar.set(max(0.0, min(1.0, stability)))
-        self.stability_label.configure(text=f"Estabilidad: {stability * 100:.0f}%")
+        if state == STATUS_CAPTURING:
+            self.scope.push(confidence, stability)
+            noise_db = float(status.get("noise_db", 0.0) or 0.0)
+            if noise_db > 0.05:
+                self.noise_label.configure(text=f"Ruido −{noise_db:.1f} dB")
+            self.m_fps.set(f"{fps:.1f}", color=t.ACCENT if fps >= 12 else t.AMBER)
+            if gesture != NO_GESTURE:
+                self.m_gesture.set(gesture, caption="reconocido")
+                self.gesture_chip.configure(text=f"  {gesture}  ")
+                self.gesture_chip.place(relx=0.5, rely=1.0, x=0, y=-28, anchor="s")
+            else:
+                self.m_gesture.set("—", caption="esperando mano")
+                self.gesture_chip.place_forget()
+            if confidence:
+                color = t.ACCENT if confidence >= 0.8 else t.AMBER
+                self.m_confidence.set(f"{confidence * 100:.0f} %", color=color)
+            else:
+                self.m_confidence.set("—")
+
+        stability = max(0.0, min(1.0, stability))
+        self.stability_bar.set(stability)
+        self.stability_label.configure(text=f"Estabilidad {stability * 100:.0f} %")
 
     def _set_badge(self, state: str) -> None:
-        text, color = STATE_STYLES.get(state, STATE_STYLES["Iniciando"])
-        self.camera_badge.configure(text=text, fg_color=color)
+        color = t.STATE_COLORS.get(state, t.SUBTLE)
+        self.camera_status.set(CAMERA_STATE_TEXT.get(state, state), color)
+        chip = {"Capturando": "  ● EN VIVO  ", "Pausado": "  EN PAUSA  ",
+                "Error": "  SIN SEÑAL  ", "Iniciando": "  INICIANDO  "}.get(state, "")
+        self.live_chip.configure(text=chip, text_color=color)
+        if state in ("Pausado", "Error"):
+            self.m_fps.set("—")
 
     def _show_load_warnings(self) -> None:
         if self._closing:
             return
-        messagebox.showwarning(
-            "Configuración restaurada",
-            "\n\n".join(self._warnings),
-            parent=self,
-        )
+        messagebox.showwarning("Configuración", "\n\n".join(self._warnings), parent=self)
 
-    # ------------------------------------------------------------- acciones
+    # ========================================================== gestos
     def _on_mode_change(self, label: str) -> None:
         mode = MODE_LABELS.get(label, "texto")
         if mode == "global":
@@ -624,46 +820,91 @@ class GestifyApp(ctk.CTk):
             return
 
         self._mode_label = label
-        self.mode_hint.configure(text=MODE_HINTS[mode])
+        self.mode_hint.configure(text=MODE_HINTS[mode],
+                                 text_color=t.AMBER if mode == "global" else t.MUTED)
+        self.mode_status.set(label, t.AMBER if mode == "global" else t.BLUE)
         if mode == "global":
-            self._flash(
-                "Modo Global activo: los gestos enviarán teclas reales al sistema.",
-                error=True,
-            )
+            self._flash("Modo Global activo: los gestos enviarán teclas reales al sistema.",
+                        error=True)
         else:
             self._flash(f"Modo {label} activo.")
 
-    def _handle_gesture(self, gesture: str) -> None:
+    def _is_editing_input(self) -> bool:
+        """RF-022: True si el foco está en un campo del catálogo."""
+
+        widget = self.focus_get()
+        catalog = self.pages.get("Catalogo")
+        while widget is not None and catalog is not None:
+            if widget is catalog:
+                return isinstance(self.focus_get(), (tk.Entry, tk.Text))
+            widget = getattr(widget, "master", None)
+        return False
+
+    def _handle_gesture(self, event: Any) -> None:
+        if isinstance(event, dict):
+            gesture = event.get("gesture")
+            emitted_at = event.get("t")
+        else:
+            gesture, emitted_at = event, None
         if not gesture or gesture == NO_GESTURE:
             return
 
         mode = self.interpreter.mode
+        if mode != "texto" and self._is_editing_input():
+            self._flash(f"{gesture} ignorado: estás editando el catálogo.", error=True)
+            return
+
+        executed = False
+        result: str | None = None
         try:
             if mode == "texto":
-                text = self.interpreter.get_text(gesture)
+                text = result = self.interpreter.get_text(gesture)
                 if text is not None:
                     self._insert_text(text)
                     self._flash(f"{gesture}: texto insertado.")
+                    executed = True
             elif mode == "comandos":
-                command = self.interpreter.get_command(gesture)
+                command = result = self.interpreter.get_command(gesture)
                 if command:
                     self._run_command(command)
                     self._flash(f"{gesture}: {command}.")
+                    executed = True
             elif mode == "acciones":
-                action = self.interpreter.get_action(gesture)
+                action = result = self.interpreter.get_action(gesture)
                 if action:
                     self._run_action(action)
                     self._flash(f"{gesture}: {action}.")
+                    executed = True
             elif mode == "global":
-                token = self.interpreter.get_global(gesture)
+                token = result = self.interpreter.get_global(gesture)
                 if token:
                     self.interpreter.execute_global_token(token)
                     self._flash(f"{gesture}: {token} enviado al sistema.")
+                    executed = True
         except (GlobalShortcutError, InterpreterError, ConfigError) as exc:
             self._flash(str(exc), error=True)
             messagebox.showerror("Gestify", str(exc), parent=self)
         except Exception as exc:
             self._flash(f"Error inesperado: {exc}", error=True)
+
+        self._publish_gesture(gesture, mode, result)
+
+        if executed:
+            self._flash_preview_border()
+            if emitted_at is not None:
+                latency = (time.perf_counter() - float(emitted_at)) * 1000.0
+                color = t.ACCENT if latency <= LATENCY_LIMIT_MS else t.RED
+                self.m_latency.set(f"{latency:.0f} ms", color=color)
+
+    def _flash_preview_border(self) -> None:
+        """RF-021: destello verde en el borde de la vista previa."""
+
+        if self._flash_after_id is not None:
+            self.after_cancel(self._flash_after_id)
+        self.video_card.configure(border_color=t.ACCENT)
+        self._flash_after_id = self.after(
+            350, lambda: self.video_card.configure(border_color=t.BORDER)
+        )
 
     def _insert_text(self, text: str) -> None:
         self.textbox.insert("insert", text)
@@ -672,24 +913,20 @@ class GestifyApp(ctk.CTk):
     def _run_command(self, command: str) -> None:
         if not command or command == "NINGUNA":
             return
-
-        tabs = ["Operacion", "Catalogo", "Ayuda"]
-        current = self.tabview.get()
-        if current not in tabs:
-            current = tabs[0]
-
+        current = self._current_page if self._current_page in PAGES else PAGES[0]
+        targets = {
+            "IR_OPERACION": "Operacion",
+            "IR_CATALOGO": "Catalogo",
+            "IR_AYUDA": "Ayuda",
+        }
         if command == "SIGUIENTE_PESTANA":
-            self.tabview.set(tabs[(tabs.index(current) + 1) % len(tabs)])
+            self._show_page(PAGES[(PAGES.index(current) + 1) % len(PAGES)])
         elif command == "PESTANA_ANTERIOR":
-            self.tabview.set(tabs[(tabs.index(current) - 1) % len(tabs)])
-        elif command == "IR_OPERACION":
-            self.tabview.set("Operacion")
-        elif command == "IR_CATALOGO":
-            self.tabview.set("Catalogo")
-        elif command == "IR_AYUDA":
-            self.tabview.set("Ayuda")
+            self._show_page(PAGES[(PAGES.index(current) - 1) % len(PAGES)])
+        elif command in targets:
+            self._show_page(targets[command])
         elif command == "ENFOCAR_EDITOR":
-            self.tabview.set("Operacion")
+            self._show_page("Operacion")
             self.textbox.focus_set()
 
     def _run_action(self, action: str) -> None:
@@ -712,6 +949,7 @@ class GestifyApp(ctk.CTk):
         elif action == "RESTAURAR_CATALOGO":
             self._reset_catalog()
 
+    # ============================================================ texto
     def _get_text(self) -> str:
         return self.textbox.get("1.0", "end-1c")
 
@@ -724,7 +962,6 @@ class GestifyApp(ctk.CTk):
         if not text:
             self._flash("No hay texto para copiar.", error=True)
             return
-
         try:
             if pyperclip is None:
                 raise RuntimeError("pyperclip no disponible")
@@ -733,7 +970,6 @@ class GestifyApp(ctk.CTk):
             self.clipboard_clear()
             self.clipboard_append(text)
             self.update_idletasks()
-
         self._flash("Texto copiado al portapapeles.")
 
     def _export_text(self) -> None:
@@ -741,7 +977,6 @@ class GestifyApp(ctk.CTk):
         if not text:
             self._flash("No hay texto para exportar.", error=True)
             return
-
         path = filedialog.asksaveasfilename(
             parent=self,
             title="Exportar texto de Gestify",
@@ -751,20 +986,13 @@ class GestifyApp(ctk.CTk):
         )
         if not path:
             return
-
         try:
             export_text(text, path)
         except OSError as exc:
-            messagebox.showerror(
-                "No se pudo exportar", f"No se pudo escribir el archivo:\n{exc}", parent=self
-            )
+            messagebox.showerror("No se pudo exportar",
+                                 f"No se pudo escribir el archivo:\n{exc}", parent=self)
             return
-
-        messagebox.showinfo(
-            "Texto exportado",
-            f"El archivo se guardó correctamente en:\n{path}",
-            parent=self,
-        )
+        messagebox.showinfo("Texto exportado", f"El archivo se guardó en:\n{path}", parent=self)
         self._flash("Archivo .txt exportado en UTF-8.")
 
     def _flash(self, message: str, error: bool = False) -> None:
@@ -773,18 +1001,16 @@ class GestifyApp(ctk.CTk):
                 self.after_cancel(self._feedback_after_id)
             except Exception:
                 pass
-        self.feedback_label.configure(
-            text=message, text_color="#f87171" if error else "#4ade80"
-        )
-        self._feedback_after_id = self.after(2500, self._clear_feedback)
+        self.feedback_label.configure(text=message, text_color=t.RED if error else t.ACCENT)
+        self._feedback_after_id = self.after(3000, self._clear_feedback)
 
     def _clear_feedback(self) -> None:
         if self._closing:
             return
-        self.feedback_label.configure(text="Listo.", text_color="#94a3b8")
+        self.feedback_label.configure(text="Listo.", text_color=t.MUTED)
         self._feedback_after_id = None
 
-    # -------------------------------------------------------------- catálogo
+    # ========================================================= catálogo
     @staticmethod
     def _display_value(mode: str, value: str) -> str:
         if mode == "texto":
@@ -821,9 +1047,7 @@ class GestifyApp(ctk.CTk):
                 continue
             for mode in MODES:
                 variables[mode].set(
-                    self._display_value(
-                        mode, gesture["equivalencias"].get(mode) or ""
-                    )
+                    self._display_value(mode, gesture["equivalencias"].get(mode) or "")
                 )
 
     def _save_catalog(self) -> None:
@@ -833,20 +1057,15 @@ class GestifyApp(ctk.CTk):
             Interpreter(new_config).validate_config_values()
             save_config(new_config)
         except (ConfigError, InterpreterError, OSError) as exc:
-            messagebox.showerror(
-                "No se pudo guardar el catálogo", str(exc), parent=self
-            )
+            messagebox.showerror("No se pudo guardar el catálogo", str(exc), parent=self)
             return
 
         self.config_data = new_config
         self.interpreter.update_config(new_config)
         self._refresh_catalog_vars()
-        messagebox.showinfo(
-            "Catálogo guardado",
-            "Las equivalencias se guardaron correctamente en "
-            "config/gestures_config.json.",
-            parent=self,
-        )
+        messagebox.showinfo("Catálogo guardado",
+                            "Las equivalencias se guardaron en config/gestures_config.json.",
+                            parent=self)
         self._flash("Catálogo guardado.")
 
     def _reset_catalog(self) -> None:
@@ -858,34 +1077,133 @@ class GestifyApp(ctk.CTk):
         )
         if not confirmed:
             return
-
         try:
             config = restore_defaults()
         except OSError as exc:
-            messagebox.showerror(
-                "No se pudo restaurar", f"No se pudo escribir el catálogo:\n{exc}",
-                parent=self,
-            )
+            messagebox.showerror("No se pudo restaurar",
+                                 f"No se pudo escribir el catálogo:\n{exc}", parent=self)
             return
-
         self.config_data = config
         self.interpreter.update_config(config)
         self._refresh_catalog_vars()
-        messagebox.showinfo(
-            "Catálogo restaurado",
-            "Se restauraron los valores de fábrica.",
-            parent=self,
-        )
+        messagebox.showinfo("Catálogo restaurado", "Se restauraron los valores de fábrica.",
+                            parent=self)
         self._flash("Catálogo restaurado.")
 
-    # ---------------------------------------------------------------- cierre
+    def _show_gesture_detail(self, name: str) -> None:
+        """RF-024: ventana con la postura de referencia y las equivalencias."""
+
+        gesture = next((g for g in self.config_data["gestures"] if g["nombre"] == name), None)
+        if gesture is None:
+            return
+        window = ctk.CTkToplevel(self)
+        window.title(f"Gesto · {name}")
+        window.geometry("520x470")
+        window.resizable(False, False)
+        window.configure(fg_color=t.BG)
+        window.transient(self)
+        window.grid_columnconfigure(1, weight=1)
+
+        HandGlyph(window, name, size=120, bg=t.BG).grid(row=0, column=0, rowspan=3,
+                                                        padx=(24, 18), pady=24, sticky="n")
+        ctk.CTkLabel(window, text=name, font=t.font(22, "bold"), text_color=t.TEXT,
+                     anchor="w").grid(row=0, column=1, sticky="sw", pady=(24, 0))
+        ctk.CTkLabel(window, text=GESTURE_DESCRIPTIONS.get(name, gesture.get("descripcion", "")),
+                     font=t.font(12), text_color=t.MUTED, anchor="w", justify="left",
+                     wraplength=320).grid(row=1, column=1, sticky="nw")
+
+        fingers = ctk.CTkFrame(window, fg_color="transparent")
+        fingers.grid(row=2, column=1, sticky="nw", pady=(10, 0))
+        for index, (finger, state) in enumerate(zip(FINGER_NAMES, GESTURE_GLYPHS[name])):
+            ctk.CTkLabel(fingers, text=finger, font=t.font(12), text_color=t.SUBTLE, width=70,
+                         anchor="w").grid(row=index, column=0, sticky="w")
+            ctk.CTkLabel(fingers, text=FINGER_STATE_TEXT[state], font=t.font(12, "bold"),
+                         text_color=t.TEXT if state != "fold" else t.MUTED, anchor="w").grid(
+                row=index, column=1, sticky="w")
+
+        card = Card(window, title="Equivalencias actuales")
+        card.grid(row=3, column=0, columnspan=2, sticky="ew", padx=24, pady=(4, 24))
+        for index, mode in enumerate(MODES):
+            value = self._display_value(mode, gesture["equivalencias"].get(mode) or "") or "—"
+            ctk.CTkLabel(card, text=MODE_NAMES[mode], font=t.font(12), text_color=t.MUTED,
+                         anchor="w").grid(row=card.body_row + index, column=0, sticky="w",
+                                          padx=16, pady=(6 if index == 0 else 2, 0))
+            ctk.CTkLabel(card, text=value, font=t.mono(12), text_color=t.ACCENT,
+                         anchor="e").grid(row=card.body_row + index, column=0, sticky="e",
+                                          padx=16, pady=(6 if index == 0 else 2, 0))
+        card.grid_rowconfigure(card.body_row + len(MODES), minsize=14)
+        window.after(50, window.focus_force)
+
+    # ============================================================ señal
+    def _toggle_filter(self) -> None:
+        enabled = bool(self.filter_switch.get())
+        if self.worker is not None:
+            self.worker.filter_enabled = enabled
+        self.filter_status.set("One Euro activo" if enabled else "Desactivado",
+                               t.ACCENT if enabled else t.SUBTLE)
+        self._flash("Filtro de señal activado." if enabled else
+                    "Filtro de señal desactivado: compara la estabilidad en el osciloscopio.")
+
+    # ========================================================== red IoT
+    def _publish_gesture(self, gesture: str, mode: str, result: str | None) -> None:
+        """Publica el gesto por MQTT; un fallo de red no detiene la aplicación."""
+
+        try:
+            self.publisher.publish_gesture(gesture, mode, result, self._last_confidence)
+        except Exception as exc:
+            self._flash(f"No se pudo publicar el gesto por MQTT: {exc}", error=True)
+
+    def _toggle_publish(self, enabled: bool) -> None:
+        self.publisher.enabled = enabled
+        self._refresh_network_status()
+        self._flash("Publicación MQTT activada." if enabled else "Publicación MQTT desactivada.")
+
+    def _select_broker(self, use_mosquitto: bool) -> None:
+        if use_mosquitto == self._use_mosquitto:
+            return
+        bus, error = create_bus(use_mosquitto)
+        if error:
+            self.pages["Red"].set_broker(self._use_mosquitto)
+            self._flash(f"{error} Se sigue usando el broker local.", error=True)
+            return
+        self.publisher.set_bus(bus)
+        self._use_mosquitto = use_mosquitto
+        self._refresh_network_status()
+        self._flash(f"Conectado a {bus.name}.")
+
+    def _send_test_message(self) -> None:
+        if not self.publisher.enabled:
+            self._flash("Activa «Publicar gestos» para enviar la prueba.", error=True)
+            return
+        self.publisher.publish_gesture("Prueba", self.interpreter.mode, "PING", 1.0)
+        self.pages["Red"].refresh()
+        self._flash("Mensaje de prueba publicado.")
+
+    def _refresh_network_status(self) -> None:
+        if not self.publisher.enabled:
+            self.network_status.set("Publicación apagada", t.SUBTLE)
+            return
+        name = self.publisher.bus.name if self.publisher.bus else "Sin broker"
+        sent = int(self.analyzer.published)
+        self.network_status.set(f"{name} · {sent} msg", t.ACCENT)
+
+    # ============================================================ cierre
     def _on_close(self) -> None:
+        """RF-031: confirma, guarda la configuración y detiene los hilos."""
+
+        if not messagebox.askokcancel("Salir de Gestify", "¿Deseas cerrar Gestify?",
+                                      parent=self):
+            return
         self._closing = True
         if self.worker is not None:
             self.worker.stop(timeout=2.0)
             self.worker = None
         try:
             save_config(self.config_data)
+        except Exception:
+            pass
+        try:
+            self.publisher.close()
         except Exception:
             pass
         self.destroy()

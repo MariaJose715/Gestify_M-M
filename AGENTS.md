@@ -19,8 +19,12 @@ Gestify es una aplicación de escritorio en Python 3.10+ para reconocimiento e i
 - `src/debounce.py`: Filtro de estabilidad (3 fotogramas seguidos) y enfriamiento (`1000 ms`).
 - `src/interpreter.py`: Traductor de gestos según modo activo (`texto`, `comandos`, `acciones`, `global`) y ejecutor seguro de atajos de sistema operativo (`pyautogui`) para el Modo Global.
 - `src/camera.py`: Hilo secundario `CameraWorker` (`threading.Thread`) que publica eventos en `queue.Queue` y libera `cv2.VideoCapture.release()` al detenerse.
-- `src/main.py`: Interfaz CustomTkinter con pestañas (`Operacion`, `Catalogo`, `Ayuda`), selector de los 4 modos (`texto`, `comandos`, `acciones`, `global`), barra de progreso de estabilización, editor de texto, exportación `.txt` UTF-8, copia al portapapeles y editor del catálogo JSON.
-- `tests/`: `test_storage.py`, `test_classifier.py`, `test_debounce.py`, `test_interpreter.py` (mockeando `pyautogui` para no pulsar teclas reales durante las pruebas).
+- `src/signal_filter.py`: Filtro One Euro (pasa-bajos adaptativo) por coordenada de landmark y `NoiseMeter` (reducción de jitter en dB). `CameraWorker` filtra antes de clasificar; `filter_enabled` permite apagarlo en vivo.
+- `src/iot/`: `mqtt.py` (broker local en memoria y cliente `paho-mqtt` restringido a localhost; validación de temas y tamaño de paquetes MQTT 3.1.1), `analyzer.py` (throughput, latencia, jitter RFC 3550, eficiencia) y `publisher.py` (cada gesto → JSON en `gestify/<id>/gesto`, QoS 1; estado retenido). Un fallo de red nunca detiene la aplicación.
+- `src/ui/iot_panel.py`: página *Red IoT* con indicadores, gráfica de tráfico y registro de paquetes.
+- `src/ui/theme.py` y `src/ui/widgets.py`: Paleta (contraste WCAG AA), tipografía y componentes reutilizables (`Card`, `MetricCard`, `NavButton`, `StatusDot`, `HandGlyph`, `SignalScope`).
+- `src/main.py`: Interfaz CustomTkinter con barra lateral y páginas (`Operacion`, `Catalogo`, `Red`, `Ayuda`), osciloscopio de señal, métricas de FPS/confianza/latencia, selector de cámara, selector de los 4 modos (`texto`, `comandos`, `acciones`, `global`), barra de progreso de estabilización, editor de texto, exportación `.txt` UTF-8, copia al portapapeles y editor del catálogo JSON.
+- `tests/`: `test_storage.py`, `test_classifier.py`, `test_debounce.py`, `test_signal_filter.py`, `test_iot.py`, `test_interpreter.py` (mockeando `pyautogui` para no pulsar teclas reales durante las pruebas).
 
 ## Reglas de Ingeniería
 1. NUNCA bloquees el hilo principal de CustomTkinter con bucles `while` de OpenCV.
