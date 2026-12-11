@@ -2,6 +2,11 @@
 
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y versionado semántico.
 
+## [Sin publicar]
+
+### Agregado
+- Atajos de teclado: Ctrl+S guarda el catálogo, Ctrl+E exporta el texto y F5 pausa o reanuda la cámara.
+
 ## [1.0.0] — 2026-12
 
 ### Agregado

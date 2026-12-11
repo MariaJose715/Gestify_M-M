@@ -152,6 +152,7 @@ class GestifyApp(ctk.CTk):
         self._show_page("Operacion")
         self._set_badge("Pausado")
         self.protocol("WM_DELETE_WINDOW", self._on_close)
+        self._bind_shortcuts()
         self.after(33, self._poll)
 
         if self._warnings:
@@ -242,6 +243,19 @@ class GestifyApp(ctk.CTk):
         ctk.CTkLabel(info, text="Versión 1.0.0", font=t.font(10),
                      text_color=t.SUBTLE, anchor="w").grid(row=6, column=0, sticky="w",
                                                            pady=(4, 0))
+
+    def _bind_shortcuts(self) -> None:
+        """Atajos de teclado para las acciones más usadas (RNF-007)."""
+
+        shortcuts = {
+            "<Control-s>": self._save_catalog,
+            "<Control-S>": self._save_catalog,
+            "<Control-e>": self._export_text,
+            "<Control-E>": self._export_text,
+            "<F5>": self.toggle_camera,
+        }
+        for sequence, handler in shortcuts.items():
+            self.bind_all(sequence, lambda _event, h=handler: (h(), "break")[1])
 
     def _show_page(self, page: str) -> None:
         if page not in self.pages:
@@ -511,6 +525,8 @@ class GestifyApp(ctk.CTk):
             "Ubica la mano a 30–100 cm, con luz de frente y sin contraluz.",
             "Elige el modo y mantén el gesto hasta que la barra de estabilidad se llene.",
             "Para repetir un gesto, retira la mano y vuelve a mostrarlo.",
+            "Atajos: Ctrl+S guarda el catálogo, Ctrl+E exporta el texto y F5 pausa o "
+            "reanuda la cámara.",
         ), start=1):
             self._help_line(steps, steps.body_row + index - 1, f"{index}", text)
 
