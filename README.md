@@ -73,6 +73,8 @@ Inserta el texto configurado en el editor, en la posición del cursor. Es el mod
 
 Con 8 gestos no se escribe texto libre como con un teclado; el catálogo permite asignar palabras o caracteres. La configuración de fábrica permite componer, por ejemplo, `Hola mundo. Gestify!`.
 
+En la página **Vocabularios** se pueden crear varios conjuntos de palabras, por ejemplo *Saludos* o *Necesidades básicas*, editarlos a mano y elegir cuál usa el modo Texto. También se puede cambiar de vocabulario desde Operación.
+
 ### Modo Comandos
 Navega por la interfaz:
 
@@ -199,8 +201,10 @@ gestify/
 │   ├── main.py                    # GUI CustomTkinter (páginas y lógica de UI)
 │   ├── signal_filter.py           # Filtro One Euro y medidor de ruido
 │   ├── storage.py                 # JSON atómico y exportación UTF-8
+│   ├── vocabularies.py            # Vocabularios del modo Texto
 │   └── ui/
 │       ├── iot_panel.py           # Página Red IoT
+│       ├── vocab_panel.py         # Página Vocabularios
 │       ├── theme.py               # Paleta, tipografía y botones
 │       └── widgets.py             # Tarjetas, métricas, osciloscopio, íconos de gestos
 ├── tests/
@@ -209,7 +213,8 @@ gestify/
 │   ├── test_interpreter.py
 │   ├── test_iot.py
 │   ├── test_signal_filter.py
-│   └── test_storage.py
+│   ├── test_storage.py
+│   └── test_vocabularies.py
 ├── docs/
 │   ├── arquitectura.md            # Capas, hilos, pipeline, patrones y formatos de datos
 │   ├── guia_de_usuario.md         # Uso, personalización y solución de problemas

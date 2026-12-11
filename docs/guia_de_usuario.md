@@ -43,12 +43,22 @@ En **Catálogo**, el botón **Ver** de cada gesto muestra la posición de cada d
 
 | Modo | Para qué sirve |
 |------|----------------|
-| Texto | Escribir palabras o caracteres en el editor. |
+| Texto | Escribir en el editor las palabras del vocabulario elegido (ver sección 6). |
 | Comandos | Cambiar de página o enfocar el editor. |
 | Acciones | Pausar la cámara y copiar, limpiar o exportar el texto. |
 | Global | Enviar teclas a otras aplicaciones, por ejemplo para pasar diapositivas o subir el volumen. Pide confirmación antes de activarse. |
 
-## 6. Personalizar el catálogo
+## 6. Vocabularios: cambiar lo que escribe cada gesto
+
+En la página **Vocabularios** puedes tener varios grupos de palabras y cambiar entre ellos según lo que quieras escribir. Por ejemplo, uno para saludar y otro para pedir ayuda.
+
+1. Pulsa **Nuevo** y escribe un nombre; también puedes **Duplicar** uno existente.
+2. Escribe la palabra o frase de cada gesto. Si dejas un gesto vacío, no escribe nada.
+3. Pulsa **Guardar cambios** y después **Usar para escribir**.
+
+También puedes cambiar de vocabulario desde **Operación**, en la lista *Vocabulario para Texto*. El vocabulario **Catálogo** usa la columna Texto de la página Catálogo. Gestify incluye dos ejemplos: *Saludos* y *Necesidades básicas*.
+
+## 7. Personalizar el catálogo
 
 1. Ve a **Catálogo**.
 2. Cambia lo que hace cada gesto en cada modo. En Texto, `\n` es un salto de línea y `␠` un espacio.
@@ -56,7 +66,7 @@ En **Catálogo**, el botón **Ver** de cada gesto muestra la posición de cada d
 
 Un mismo comando, acción o tecla no puede repetirse dentro de un modo. **Restaurar fábrica** vuelve a los valores originales.
 
-## 7. Atajos de teclado
+## 8. Atajos de teclado
 
 | Atajo | Acción |
 |-------|--------|
@@ -64,7 +74,7 @@ Un mismo comando, acción o tecla no puede repetirse dentro de un modo. **Restau
 | `Ctrl+E` | Exportar el texto a `.txt`. |
 | `F5` | Pausar o reanudar la cámara. |
 
-## 8. Conectar otra aplicación (MQTT)
+## 9. Conectar otra aplicación (MQTT)
 
 Gestify publica cada gesto reconocido en el tema `gestify/gestify-01/gesto`. Para recibirlos con un broker Mosquitto en el mismo equipo:
 
@@ -78,7 +88,7 @@ mosquitto_sub -t "gestify/#" -v
 
 Cada mensaje es un JSON con el gesto, el modo, la acción ejecutada y la confianza. La página Red IoT muestra el throughput, la latencia, el jitter y la eficiencia del tráfico.
 
-## 9. Solución de problemas
+## 10. Solución de problemas
 
 | Problema | Qué hacer |
 |----------|-----------|

@@ -10,6 +10,7 @@ Organización de la ventana:
 * Operación: video, osciloscopio de la señal, métricas en vivo, selector de
   modo y editor de texto.
 * Catálogo: equivalencias de los 8 gestos en los 4 modos.
+* Vocabularios: palabras por gesto para el modo Texto, editadas a mano.
 * Red IoT: publicación MQTT de los gestos y análisis del tráfico.
 * Ayuda: guía de uso.
 """
@@ -44,6 +45,7 @@ from src.interpreter import (
     VALID_COMMANDS,
     VALID_GLOBAL_ACTIONS,
 )
+from src.vocabularies import VocabularyError, VocabularyStore
 from src.storage import (
     ConfigError,
     export_text,
@@ -55,6 +57,7 @@ from src.storage import (
 from src.iot import GesturePublisher, LocalBroker, TrafficAnalyzer, create_bus
 from src.ui import theme as t
 from src.ui.iot_panel import IoTPanel
+from src.ui.vocab_panel import VocabularyPanel
 from src.ui.widgets import (
     FINGER_NAMES,
     FINGER_STATE_TEXT,
@@ -76,17 +79,18 @@ MODE_LABELS = {
 MODE_NAMES = {value: key for key, value in MODE_LABELS.items()}
 
 MODE_HINTS = {
-    "texto": "Los gestos escriben caracteres o palabras en el editor.",
+    "texto": "Los gestos escriben las palabras del vocabulario elegido en el editor.",
     "comandos": "Los gestos navegan entre las páginas y enfocan el editor.",
     "acciones": "Los gestos pausan la cámara y copian, limpian o exportan el texto.",
     "global": "Los gestos envían teclas reales al sistema operativo (diapositivas, "
               "volumen). Puede afectar otras aplicaciones.",
 }
 
-PAGES = ("Operacion", "Catalogo", "Red", "Ayuda")
+PAGES = ("Operacion", "Catalogo", "Vocabularios", "Red", "Ayuda")
 PAGE_NAV = {
     "Operacion": ("Operación", "Cámara y modos"),
     "Catalogo": ("Catálogo", "Equivalencias"),
+    "Vocabularios": ("Vocabularios", "Palabras por gesto"),
     "Red": ("Red IoT", "MQTT y tráfico"),
     "Ayuda": ("Ayuda", "Guía de uso"),
 }
@@ -129,6 +133,8 @@ class GestifyApp(ctk.CTk):
         self._warnings: list[str] = []
         self.config_data = load_config(warnings=self._warnings)
         self.interpreter = Interpreter(self.config_data)
+        self.vocabularies = VocabularyStore(g["nombre"] for g in self.config_data["gestures"])
+        self.vocabularies.load(warnings=self._warnings)
         self.analyzer = TrafficAnalyzer(window_s=10.0)
         self.publisher = GesturePublisher(LocalBroker(), self.analyzer)
         self._use_mosquitto = False
@@ -175,6 +181,13 @@ class GestifyApp(ctk.CTk):
 
         self.pages["Operacion"] = self._build_operation_page(content)
         self.pages["Catalogo"] = self._build_catalog_page(content)
+        self.pages["Vocabularios"] = VocabularyPanel(
+            content,
+            self.vocabularies,
+            catalog_texts=self._catalog_texts,
+            on_changed=self._refresh_vocabulary_ui,
+            notify=lambda message, error: self._flash(message, error=error),
+        )
         self.pages["Red"] = IoTPanel(
             content,
             self.analyzer,
@@ -227,13 +240,13 @@ class GestifyApp(ctk.CTk):
         info.grid(row=3, column=0, sticky="ew", padx=22, pady=(0, 18))
         info.grid_columnconfigure(0, weight=1)
         self.camera_status = StatusDot(info, "CÁMARA", "Pausada", t.AMBER)
-        self.camera_status.grid(row=0, column=0, sticky="w", pady=(0, 10))
+        self.camera_status.grid(row=0, column=0, sticky="w", pady=(0, 4))
         self.mode_status = StatusDot(info, "MODO", "Texto", t.BLUE)
-        self.mode_status.grid(row=1, column=0, sticky="w", pady=(0, 10))
+        self.mode_status.grid(row=1, column=0, sticky="w", pady=(0, 4))
         self.filter_status = StatusDot(info, "FILTRO DE SEÑAL", "One Euro activo", t.ACCENT)
-        self.filter_status.grid(row=2, column=0, sticky="w", pady=(0, 10))
+        self.filter_status.grid(row=2, column=0, sticky="w", pady=(0, 4))
         self.network_status = StatusDot(info, "RED IoT", "Broker local", t.ACCENT)
-        self.network_status.grid(row=3, column=0, sticky="w", pady=(0, 18))
+        self.network_status.grid(row=3, column=0, sticky="w", pady=(0, 12))
 
         ctk.CTkFrame(info, height=1, fg_color=t.BORDER).grid(row=4, column=0, sticky="ew",
                                                              pady=(0, 12))
@@ -400,7 +413,23 @@ class GestifyApp(ctk.CTk):
                                       text_color=t.MUTED, wraplength=440, justify="left",
                                       anchor="w")
         self.mode_hint.grid(row=mode_card.body_row + 2, column=0, sticky="ew", padx=16,
-                            pady=(0, 14))
+                            pady=(0, 8))
+        vocab_row = ctk.CTkFrame(mode_card, fg_color="transparent")
+        vocab_row.grid(row=mode_card.body_row + 3, column=0, sticky="ew", padx=16, pady=(0, 14))
+        vocab_row.grid_columnconfigure(1, weight=1)
+        ctk.CTkLabel(vocab_row, text="Vocabulario para Texto", font=t.font(12),
+                     text_color=t.MUTED).grid(row=0, column=0, sticky="w", padx=(0, 10))
+        self.vocab_var = tk.StringVar(value=self.vocabularies.active)
+        self.vocab_menu = ctk.CTkOptionMenu(
+            vocab_row, variable=self.vocab_var, values=self.vocabularies.names(),
+            command=self._on_vocabulary_select, height=30, corner_radius=8,
+            fg_color=t.SURFACE_ALT, button_color=t.SURFACE_HOVER,
+            button_hover_color=t.BORDER, dropdown_fg_color=t.SURFACE_ALT,
+            text_color=t.TEXT, font=t.font(12), dynamic_resizing=False, width=220,
+        )
+        self.vocab_menu.grid(row=0, column=1, sticky="w")
+        t.secondary_button(vocab_row, "Editar", lambda: self._show_page("Vocabularios"),
+                           width=80, height=30).grid(row=0, column=2, sticky="e")
 
         editor = Card(right, title="Texto reconocido")
         editor.grid(row=3, column=0, columnspan=2, sticky="nsew")
@@ -846,13 +875,16 @@ class GestifyApp(ctk.CTk):
             self._flash(f"Modo {label} activo.")
 
     def _is_editing_input(self) -> bool:
-        """REQ-F-022: True si el foco está en un campo del catálogo."""
+        """REQ-F-022: True si el foco está en un campo del catálogo o de vocabularios."""
 
-        widget = self.focus_get()
-        catalog = self.pages.get("Catalogo")
-        while widget is not None and catalog is not None:
-            if widget is catalog:
-                return isinstance(self.focus_get(), (tk.Entry, tk.Text))
+        focused = self.focus_get()
+        if not isinstance(focused, (tk.Entry, tk.Text)):
+            return False
+        editors = [self.pages.get("Catalogo"), self.pages.get("Vocabularios")]
+        widget = focused
+        while widget is not None:
+            if any(widget is page for page in editors if page is not None):
+                return True
             widget = getattr(widget, "master", None)
         return False
 
@@ -867,17 +899,20 @@ class GestifyApp(ctk.CTk):
 
         mode = self.interpreter.mode
         if mode != "texto" and self._is_editing_input():
-            self._flash(f"{gesture} ignorado: estás editando el catálogo.", error=True)
+            self._flash(f"{gesture} ignorado: estás editando un campo de texto.", error=True)
             return
 
         executed = False
         result: str | None = None
         try:
             if mode == "texto":
-                text = result = self.interpreter.get_text(gesture)
+                if self.vocabularies.uses_catalog:
+                    text = result = self.interpreter.get_text(gesture)
+                else:
+                    text = result = self.vocabularies.text_for(gesture)
                 if text is not None:
                     self._insert_text(text)
-                    self._flash(f"{gesture}: texto insertado.")
+                    self._flash(f"{gesture}: texto insertado ({self.vocabularies.active}).")
                     executed = True
             elif mode == "comandos":
                 command = result = self.interpreter.get_command(gesture)
@@ -1057,6 +1092,8 @@ class GestifyApp(ctk.CTk):
         return config
 
     def _refresh_catalog_vars(self) -> None:
+        if "Vocabularios" in self.pages:
+            self.pages["Vocabularios"].refresh()
         for gesture in self.config_data["gestures"]:
             variables = self.catalog_vars.get(gesture["nombre"])
             if not variables:
@@ -1159,6 +1196,29 @@ class GestifyApp(ctk.CTk):
                                t.ACCENT if enabled else t.SUBTLE)
         self._flash("Filtro de señal activado." if enabled else
                     "Filtro de señal desactivado: compara la estabilidad en el osciloscopio.")
+
+    # ====================================================== vocabularios
+    def _catalog_texts(self) -> dict[str, str]:
+        return {g["nombre"]: g["equivalencias"].get("texto") or ""
+                for g in self.config_data["gestures"]}
+
+    def _on_vocabulary_select(self, name: str) -> None:
+        try:
+            self.vocabularies.set_active(name)
+            self.vocabularies.save()
+        except (VocabularyError, OSError) as exc:
+            self._flash(f"No se pudo cambiar el vocabulario: {exc}", error=True)
+            self.vocab_var.set(self.vocabularies.active)
+            return
+        self._refresh_vocabulary_ui()
+        self.pages["Vocabularios"].refresh()
+        self._flash(f"Modo Texto: vocabulario «{name}».")
+
+    def _refresh_vocabulary_ui(self) -> None:
+        """Sincroniza el selector de Operación con los vocabularios guardados."""
+
+        self.vocab_menu.configure(values=self.vocabularies.names())
+        self.vocab_var.set(self.vocabularies.active)
 
     # ========================================================== red IoT
     def _publish_gesture(self, gesture: str, mode: str, result: str | None) -> None:

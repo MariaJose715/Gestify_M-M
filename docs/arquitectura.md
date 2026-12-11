@@ -96,12 +96,14 @@ Con la mano quieta, `f_c` es baja y se elimina el temblor; en movimiento, `f_c` 
 | `src/debounce.py` | Estabilidad por fotogramas, enfriamiento y rearme por liberación. |
 | `src/interpreter.py` | Traducción por modo y envío seguro de teclas en el Modo Global. |
 | `src/storage.py` | Carga, validación, escritura atómica, restauración y exportación. |
+| `src/vocabularies.py` | `VocabularyStore`: vocabularios del modo Texto, vocabulario activo y persistencia. |
 | `src/iot/mqtt.py` | Broker interno, cliente Mosquitto, validación de temas y tamaño de paquetes. |
 | `src/iot/analyzer.py` | Throughput, tasa de mensajes, latencia, jitter y eficiencia. |
 | `src/iot/publisher.py` | Conversión de gestos en eventos y medición de ida y vuelta. |
 | `src/ui/theme.py` | Paleta, tipografía y botones. |
 | `src/ui/widgets.py` | `Card`, `MetricCard`, `NavButton`, `StatusDot`, `HandGlyph`, `SignalScope`, `TrafficChart`. |
 | `src/ui/iot_panel.py` | Página Red IoT. |
+| `src/ui/vocab_panel.py` | Página Vocabularios. |
 | `src/main.py` | Ventana, páginas y coordinación de los módulos. |
 
 ## 5. Patrones de diseño
@@ -149,7 +151,23 @@ Con la mano quieta, `f_c` es baja y se elimina el temblor; en movimiento, `f_c` 
 
 La escritura usa un archivo temporal más `os.replace`, así que un corte de energía no deja un archivo a medias. Si el JSON está dañado, se crea una copia `.bak` y se cargan los valores de fábrica (REQ-F-029).
 
-### 6.2 Eventos MQTT
+### 6.2 `config/vocabularios.json`
+
+Se crea al guardar el primer cambio; mientras no existe se usan los ejemplos incluidos. Es un dato del usuario, por eso no se versiona.
+
+```json
+{
+  "version": 1,
+  "activo": "Saludos",
+  "vocabularios": {
+    "Saludos": { "Mano Abierta": "Hola ", "Victoria": "gracias ", "Puno Cerrado": "\n" }
+  }
+}
+```
+
+Con el vocabulario «Catálogo» activo, el modo Texto usa la columna Texto de `gestures_config.json`. Si el archivo está dañado, se respalda como `.bak` y se restauran los ejemplos.
+
+### 6.3 Eventos MQTT
 
 | Tema | QoS | Retenido | Carga útil |
 |------|-----|----------|------------|

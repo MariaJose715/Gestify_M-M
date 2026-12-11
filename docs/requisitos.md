@@ -84,7 +84,8 @@ Todo el procesamiento ocurre en el equipo del usuario. El video nunca se guarda 
 | REQ-F-020 | Modo Acciones | Los gestos pausan o reanudan la cámara, copian, limpian o exportan el texto. |
 | REQ-F-035 | Modo Global | Los gestos envían teclas al sistema operativo (diapositivas, volumen). Activarlo requiere confirmación. |
 | REQ-F-021 | Retroalimentación visual | El borde de la vista previa destella en verde al ejecutar un gesto. |
-| REQ-F-022 | Bloqueo durante la edición | Los gestos de comandos y acciones se ignoran mientras se edita el catálogo. |
+| REQ-F-022 | Bloqueo durante la edición | Los gestos de comandos y acciones se ignoran mientras se edita el catálogo o un vocabulario. |
+| REQ-F-036 | Vocabularios de texto | El usuario crea, renombra, duplica y elimina vocabularios con un texto por gesto, y elige cuál usa el modo Texto. El catálogo sigue disponible como vocabulario predeterminado. |
 
 ### 3.4 Catálogo
 
@@ -118,7 +119,7 @@ Todo el procesamiento ocurre en el equipo del usuario. El video nunca se guarda 
 | REQ-I-001 | Cámara | `cv2.VideoCapture` (DirectShow, V4L2 o AVFoundation), 640×480. |
 | REQ-I-002 | Interfaz gráfica | CustomTkinter, ventana de al menos 1240×800, tema oscuro. |
 | REQ-I-003 | Portapapeles | `pyperclip`, con Tkinter como respaldo. |
-| REQ-I-004 | Sistema de archivos | `gestures_config.json` con escritura atómica; exportación `.txt` en UTF-8. |
+| REQ-I-004 | Sistema de archivos | `gestures_config.json` y `vocabularios.json` con escritura atómica; exportación `.txt` en UTF-8. |
 | REQ-I-005 | Mensajería | MQTT 3.1.1: broker interno o Mosquitto en `localhost:1883` mediante `paho-mqtt`. |
 
 ## 5. Requisitos no funcionales
