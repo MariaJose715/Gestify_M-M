@@ -20,6 +20,7 @@ import cv2
 from src.classifier import NO_GESTURE, GestureClassifier
 from src.debounce import DebounceFilter
 from src.hand_tracker import HandTracker
+from src.signal_filter import LandmarkFilter, NoiseMeter
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +44,7 @@ class CameraWorker(threading.Thread):
         confidence_threshold: float = 0.80,
         debounce_ms: int = 1000,
         stability_frames: int = 3,
+        filter_enabled: bool = True,
     ) -> None:
         super().__init__(name="GestifyCameraWorker", daemon=True)
         self.frame_queue = frame_queue
@@ -55,6 +57,9 @@ class CameraWorker(threading.Thread):
         self.confidence_threshold = float(confidence_threshold)
         self.debounce_ms = int(debounce_ms)
         self.stability_frames = int(stability_frames)
+        # Filtro One Euro sobre los landmarks; la GUI puede apagarlo en vivo
+        # para comparar (asignar un bool es atómico en CPython).
+        self.filter_enabled = bool(filter_enabled)
 
         self._stop_event = threading.Event()
         self._cap: Any | None = None
@@ -78,6 +83,8 @@ class CameraWorker(threading.Thread):
                 stability_frames=self.stability_frames,
                 cooldown_ms=self.debounce_ms,
             )
+            landmark_filter = LandmarkFilter(min_cutoff=1.0, beta=0.02)
+            noise = NoiseMeter(window=30)
 
             cap = self._open_capture()
             if cap is None:
@@ -134,8 +141,13 @@ class CameraWorker(threading.Thread):
                 annotated, landmarks = tracker.process(frame)
 
                 if landmarks:
-                    gesture, confidence = classifier.classify(landmarks)
+                    filtered = landmark_filter.apply(landmarks, time.perf_counter())
+                    noise.update(landmarks, filtered)
+                    source = filtered if self.filter_enabled else landmarks
+                    gesture, confidence = classifier.classify(source)
                 else:
+                    landmark_filter.reset()
+                    noise.reset()
                     gesture, confidence = NO_GESTURE, 0.0
 
                 emitted = debounce.update(gesture)
@@ -155,10 +167,16 @@ class CameraWorker(threading.Thread):
                     gesture=gesture,
                     confidence=confidence,
                     stability=debounce.progress,
+                    noise_db=noise.reduction_db,
                 )
 
                 if emitted:
-                    self._put_latest(self.gesture_queue, emitted)
+                    # Se adjunta el instante de emisión para que la GUI mida
+                    # la latencia gesto -> acción (RNF-002, <= 1,5 s).
+                    self._put_latest(
+                        self.gesture_queue,
+                        {"gesture": emitted, "t": time.perf_counter()},
+                    )
 
                 elapsed = time.perf_counter() - loop_start
                 remaining = target_period - elapsed
@@ -193,6 +211,29 @@ class CameraWorker(threading.Thread):
             except Exception:
                 logger.exception("No se pudo liberar la cámara al detener")
         return not self.is_alive()
+
+    @staticmethod
+    def list_cameras(max_index: int = 4) -> list[int]:
+        """Retorna los índices de cámara que se pueden abrir (RF-003).
+
+        Puede tardar algunos segundos, por eso la GUI lo llama desde un hilo
+        aparte. No debe usarse mientras el ``CameraWorker`` tiene la cámara.
+        """
+
+        backend = cv2.CAP_DSHOW if sys.platform.startswith("win") else cv2.CAP_ANY
+        available: list[int] = []
+        for index in range(max_index):
+            cap = None
+            try:
+                cap = cv2.VideoCapture(index, backend)
+                if cap.isOpened():
+                    available.append(index)
+            except Exception:
+                logger.debug("No se pudo probar la cámara %s", index)
+            finally:
+                if cap is not None:
+                    cap.release()
+        return available
 
     def _open_capture(self) -> Any | None:
         """Abre la cámara probando backends rápidos según el sistema.
@@ -250,6 +291,7 @@ class CameraWorker(threading.Thread):
         confidence: float,
         stability: float,
         error: str | None = None,
+        noise_db: float = 0.0,
     ) -> None:
         payload = {
             "state": state,
@@ -258,6 +300,7 @@ class CameraWorker(threading.Thread):
             "confidence": float(confidence),
             "stability": float(stability),
             "error": error,
+            "noise_db": float(noise_db),
         }
         self._put_latest(self.status_queue, payload)
 
