@@ -1,0 +1,381 @@
+' ============================================================================
+' Entrega 7 - Nivel 4 (Codigo) del modelo C4 de Gestify
+' Autoras: Maria Jose Cuadros Ortega y Mariana Zuluaga Yepes
+'
+' Referencia textual de los diagramas de clases. Los diagramas que se entregan
+' se dibujan en WhiteStarUML siguiendo exactamente este contenido (ver
+' Entrega7_Arquitectura_C4_UML.md, seccion 4). Este archivo tambien puede
+' visualizarse en https://www.plantuml.com o con la extension PlantUML de VS Code.
+'
+' Convenciones:
+'   +  publico, -  privado (en Python: prefijo "_")
+'   {static}       metodo estatico (@staticmethod)
+'   <<propuesto>>  operacion de diseno aun no implementada en el codigo
+'   <<utility>>    modulo Python de funciones (sin clase), modelado como clase
+'   <<entity>>     estructura del catalogo JSON (en el codigo es un dict)
+' ============================================================================
+
+' ---------------------------------------------------------------------------
+@startuml D0_Vista_General
+title D0 - Vista general de clases de Gestify (Nivel 4)
+skinparam classAttributeIconSize 0
+hide members
+
+class GestifyApp
+class CameraWorker
+class HandTracker
+class GestureClassifier
+class DebounceFilter
+class Interpreter
+class Storage <<utility>>
+class CatalogoGestos <<entity>>
+
+GestifyApp "1" *-- "1" Interpreter : interpreter
+GestifyApp "1" o-- "0..1" CameraWorker : worker
+GestifyApp ..> Storage : <<use>>
+GestifyApp --> "1" CatalogoGestos : config_data
+CameraWorker ..> HandTracker : <<create>>
+CameraWorker ..> GestureClassifier : <<create>>
+CameraWorker ..> DebounceFilter : <<create>>
+Interpreter --> "1" CatalogoGestos : config
+Storage ..> CatalogoGestos : <<create>>
+@enduml
+
+' ---------------------------------------------------------------------------
+@startuml D1_Presentacion_GestifyApp
+title D1 - Componente GestifyApp (Presentacion)
+skinparam classAttributeIconSize 0
+
+class "customtkinter.CTk" as CTk <<library>>
+
+class GestifyApp {
+  - frame_queue : Queue
+  - status_queue : Queue
+  - gesture_queue : Queue
+  - config_data : dict
+  - interpreter : Interpreter
+  - worker : CameraWorker [0..1]
+  - paused : bool
+  - _closing : bool
+  - _last_error : str
+  - _mode_label : str
+  - catalog_vars : dict<str, dict<str, StringVar>>
+  - video_label : CTkLabel
+  - camera_badge : CTkLabel
+  - fps_label : CTkLabel
+  - gesture_label : CTkLabel
+  - confidence_label : CTkLabel
+  - stability_bar : CTkProgressBar
+  - mode_selector : CTkSegmentedButton
+  - textbox : CTkTextbox
+  - tabview : CTkTabview
+  - feedback_label : CTkLabel
+  --
+  + start_camera() : void
+  + pause_camera() : void
+  + toggle_camera() : void
+  - _build_ui() : void
+  - _build_operation_tab(tab : CTkFrame) : void
+  - _build_catalog_tab(tab : CTkFrame) : void
+  - _build_help_tab(tab : CTkFrame) : void
+  - _poll() : void
+  - _clear_queues(keep_frame : bool = False) : void
+  - _display_frame(frame_rgb : ndarray) : void
+  - _apply_status(status : dict) : void
+  - _set_badge(state : str) : void
+  - _show_load_warnings() : void
+  - _on_mode_change(label : str) : void
+  - _handle_gesture(gesture : str) : void
+  - _insert_text(text : str) : void
+  - _run_command(command : str) : void
+  - _run_action(action : str) : void
+  - _get_text() : str
+  - _clear_text() : void
+  - _copy_text() : void
+  - _export_text() : void
+  - _flash(message : str, error : bool = False) : void
+  - _clear_feedback() : void
+  - {static} _display_value(mode : str, value : str) : str
+  - {static} _decode_text_value(value : str) : str
+  - _collect_catalog_config() : dict
+  - _refresh_catalog_vars() : void
+  - _save_catalog() : void
+  - _reset_catalog() : void
+  - _on_close() : void
+  .. <<propuesto>> ..
+  - _on_camera_select(label : str) : void
+  - _is_editing_input() : bool
+  - _show_gesture_detail(nombre : str) : void
+  - _flash_preview_border() : void
+  - _confirm_close() : bool
+}
+
+enum EstadoCamara <<enumeration>> {
+  INICIANDO
+  CAPTURANDO
+  PAUSADO
+  ERROR
+}
+
+enum ModoOperacion <<enumeration>> {
+  TEXTO
+  COMANDOS
+  ACCIONES
+  GLOBAL
+}
+
+CTk <|-- GestifyApp
+GestifyApp ..> EstadoCamara : <<use>>
+GestifyApp ..> ModoOperacion : <<use>>
+GestifyApp "1" *-- "1" Interpreter : interpreter
+GestifyApp "1" o-- "0..1" CameraWorker : worker
+GestifyApp ..> Storage : <<use>>
+@enduml
+
+' ---------------------------------------------------------------------------
+@startuml D2_Captura_y_Deteccion
+title D2 - Componentes CameraWorker y HandTracker (Captura y deteccion)
+skinparam classAttributeIconSize 0
+
+class "threading.Thread" as Thread <<library>>
+
+class CameraWorker {
+  + frame_queue : Queue
+  + status_queue : Queue
+  + gesture_queue : Queue
+  + camera_index : int = 0
+  + width : int = 640
+  + height : int = 480
+  + target_fps : int = 15
+  + confidence_threshold : float = 0.80
+  + debounce_ms : int = 1000
+  + stability_frames : int = 3
+  - _stop_event : Event
+  - _cap : VideoCapture [0..1]
+  - _last_error : str
+  --
+  + CameraWorker(frame_queue, status_queue, gesture_queue, camera_index, width, height, target_fps, confidence_threshold, debounce_ms, stability_frames)
+  + run() : void
+  + stop(timeout : float = 2.0) : bool
+  - _open_capture() : VideoCapture
+  - _publish_status(state : str, fps : float, gesture : str, confidence : float, stability : float, error : str = None) : void
+  - _publish_error(message : str) : void
+  - {static} _put_latest(target : Queue, item : object) : void
+  .. <<propuesto>> ..
+  + {static} list_cameras(max_index : int = 5) : list<int>
+}
+
+class HandTracker {
+  + max_num_hands : int = 1
+  + min_detection_confidence : float = 0.60
+  + min_tracking_confidence : float = 0.60
+  - _mode : str
+  - _legacy_hands : Hands [0..1]
+  - _landmarker : HandLandmarker [0..1]
+  - _last_timestamp_ms : int
+  --
+  + HandTracker(max_num_hands, model_complexity, min_detection_confidence, min_tracking_confidence, model_path)
+  + process(frame_bgr : ndarray) : tuple<ndarray, list<Point3D>>
+  - _process_legacy(frame_bgr : ndarray) : tuple
+  - _process_tasks(frame_bgr : ndarray) : tuple
+  - {static} _draw_landmarks(frame : ndarray, landmarks : list<Point3D>) : void
+  + close() : void
+  + __enter__() : HandTracker
+  + __exit__(exc_type, exc, tb) : void
+}
+
+Thread <|-- CameraWorker
+CameraWorker ..> HandTracker : <<create>>
+CameraWorker ..> GestureClassifier : <<create>>
+CameraWorker ..> DebounceFilter : <<create>>
+@enduml
+
+' ---------------------------------------------------------------------------
+@startuml D3_Reconocimiento
+title D3 - Componentes GestureClassifier y DebounceFilter (Reconocimiento)
+skinparam classAttributeIconSize 0
+
+class GestureClassifier {
+  + confidence_threshold : float = 0.80
+  --
+  + GestureClassifier(confidence_threshold : float = 0.80)
+  + classify(landmarks : list<Point3D>) : tuple<str, float>
+  - {static} _extract_points(landmarks : list) : list<Point3D>
+  + {static} normalize(points : list<Point3D>) : list<Point3D>
+  - _classify_normalized(lm : list<Point3D>) : tuple<str, float>
+}
+
+enum TipoGesto <<enumeration>> {
+  MANO_ABIERTA
+  PUNO_CERRADO
+  INDICE_ARRIBA
+  VICTORIA
+  OK
+  PULGAR_ARRIBA
+  PULGAR_ABAJO
+  PELLIZCO
+  NO_IDENTIFICADO
+}
+
+class DebounceFilter {
+  + stability_frames : int = 3
+  + cooldown_ms : int = 1000
+  + release_frames : int = 2
+  - _candidate : str
+  - _count : int
+  - _emitted : str
+  - _release_count : int
+  - _armed : bool
+  - _last_emit_ms : float
+  --
+  + DebounceFilter(stability_frames : int = 3, cooldown_ms : int = 1000, release_frames : int = 2)
+  + <<property>> candidate() : str
+  + <<property>> progress() : float
+  + <<property>> last_emitted() : str
+  + update(gesture : str, now_ms : float = None) : str
+  + reset() : void
+}
+
+GestureClassifier ..> TipoGesto : <<return>>
+DebounceFilter ..> TipoGesto : <<use>>
+@enduml
+
+' ---------------------------------------------------------------------------
+@startuml D4_Interpretacion
+title D4 - Componente Interpreter (Interpretacion)
+skinparam classAttributeIconSize 0
+
+class Interpreter {
+  + config : dict
+  + mode : str = "texto"
+  - _index : dict<str, dict>
+  --
+  + Interpreter(config : dict, mode : str = "texto")
+  + update_config(config : dict) : void
+  + set_mode(mode : str) : void
+  - _raw_value(gesture_name : str, mode : str) : str
+  - _action_value(gesture_name : str, mode : str) : str
+  + get_text(gesture_name : str) : str
+  + get_command(gesture_name : str) : str
+  + get_action(gesture_name : str) : str
+  + get_global(gesture_name : str) : str
+  + validate_config_values() : void
+  + execute_global(gesture_name : str) : bool
+  + execute_global_token(token : str) : void
+  + {static} validate_shortcut(shortcut : str) : bool
+  - {static} _ensure_pyautogui() : module
+  - _press(key : str) : void
+  - _hotkey(keys : str[*]) : void
+}
+
+class "Exception" as Exception <<library>>
+class InterpreterError
+class GlobalShortcutError
+
+enum ComandoNavegacion <<enumeration>> {
+  NINGUNA
+  SIGUIENTE_PESTANA
+  PESTANA_ANTERIOR
+  IR_OPERACION
+  IR_CATALOGO
+  IR_AYUDA
+  ENFOCAR_EDITOR
+}
+
+enum AccionInterna <<enumeration>> {
+  NINGUNA
+  PAUSAR_CAMARA
+  REANUDAR_CAMARA
+  ALTERNAR_CAMARA
+  LIMPIAR_TEXTO
+  COPIAR_TEXTO
+  EXPORTAR_TXT
+  RESTAURAR_CATALOGO
+}
+
+enum TeclaGlobal <<enumeration>> {
+  NINGUNA
+  KEY_SPACE
+  KEY_LEFT
+  KEY_RIGHT
+  KEY_ENTER
+  KEY_ESC
+  VOLUME_UP
+  VOLUME_DOWN
+  VOLUME_MUTE
+}
+
+Exception <|-- InterpreterError
+InterpreterError <|-- GlobalShortcutError
+Interpreter ..> InterpreterError : <<throw>>
+Interpreter ..> GlobalShortcutError : <<throw>>
+Interpreter ..> ComandoNavegacion : <<use>>
+Interpreter ..> AccionInterna : <<use>>
+Interpreter ..> TeclaGlobal : <<use>>
+Interpreter --> "1" CatalogoGestos : config
+@enduml
+
+' ---------------------------------------------------------------------------
+@startuml D5_Persistencia_y_Datos
+title D5 - Componente Storage y modelo de datos del catalogo (Persistencia)
+skinparam classAttributeIconSize 0
+
+class Storage <<utility>> {
+  + DEFAULT_CONFIG_PATH : Path = "config/gestures_config.json"
+  + MODES : tuple = ("texto","comandos","acciones","global")
+  + GESTURE_NAMES : tuple
+  - _DEFAULT_CONFIG : dict
+  --
+  + {static} default_config() : dict
+  + {static} load_config(path : Path = None, warnings : list<str> = None) : dict
+  + {static} save_config(config : dict, path : Path = None) : Path
+  + {static} restore_defaults(path : Path = None) : dict
+  + {static} export_text(text : str, path : Path) : Path
+  + {static} validate_config(config : dict) : void
+  - {static} _resolve_path(path : Path) : Path
+  - {static} _append_warning(warnings : list<str>, message : str) : void
+  - {static} _is_positive_int(value : object, allow_zero : bool = False) : bool
+}
+
+class "ValueError" as ValueError <<library>>
+class ConfigError
+
+class CatalogoGestos <<entity>> {
+  + version : int = 1
+}
+
+class ConfiguracionSistema <<entity>> {
+  + confidence_threshold : float = 0.80
+  + debounce_ms : int = 1000
+  + stability_frames : int = 3
+  + camera_index : int = 0
+  + target_fps : int = 15
+}
+
+class Resolucion <<entity>> {
+  + width : int = 640
+  + height : int = 480
+}
+
+class Gesto <<entity>> {
+  + id : str
+  + nombre : str
+  + descripcion : str
+  + activo : bool
+}
+
+class Equivalencias <<entity>> {
+  + texto : str
+  + comandos : str
+  + acciones : str
+  + global : str
+}
+
+ValueError <|-- ConfigError
+Storage ..> ConfigError : <<throw>>
+Storage ..> CatalogoGestos : <<create>>
+CatalogoGestos "1" *-- "1" ConfiguracionSistema : system_config
+ConfiguracionSistema "1" *-- "1" Resolucion : resolution
+CatalogoGestos "1" *-- "8" Gesto : gestures
+Gesto "1" *-- "1" Equivalencias : equivalencias
+@enduml
