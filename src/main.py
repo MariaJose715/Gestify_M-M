@@ -239,7 +239,7 @@ class GestifyApp(ctk.CTk):
         ctk.CTkLabel(info, text="María José Cuadros Ortega\nMariana Zuluaga Yepes",
                      font=t.font(11), text_color=t.MUTED, justify="left",
                      anchor="w").grid(row=5, column=0, sticky="w")
-        ctk.CTkLabel(info, text="Ingeniería de Software I · UNAL 2026-2", font=t.font(10),
+        ctk.CTkLabel(info, text="Versión 1.0.0", font=t.font(10),
                      text_color=t.SUBTLE, anchor="w").grid(row=6, column=0, sticky="w",
                                                            pady=(4, 0))
 
@@ -627,7 +627,7 @@ class GestifyApp(ctk.CTk):
             self.pause_camera()
 
     def _on_camera_select(self, label: str) -> None:
-        """RF-003: cambia la fuente de video y reinicia el pipeline."""
+        """REQ-F-003: cambia la fuente de video y reinicia el pipeline."""
 
         try:
             index = int(label.split()[-1])
@@ -830,7 +830,7 @@ class GestifyApp(ctk.CTk):
             self._flash(f"Modo {label} activo.")
 
     def _is_editing_input(self) -> bool:
-        """RF-022: True si el foco está en un campo del catálogo."""
+        """REQ-F-022: True si el foco está en un campo del catálogo."""
 
         widget = self.focus_get()
         catalog = self.pages.get("Catalogo")
@@ -897,7 +897,7 @@ class GestifyApp(ctk.CTk):
                 self.m_latency.set(f"{latency:.0f} ms", color=color)
 
     def _flash_preview_border(self) -> None:
-        """RF-021: destello verde en el borde de la vista previa."""
+        """REQ-F-021: destello verde en el borde de la vista previa."""
 
         if self._flash_after_id is not None:
             self.after_cancel(self._flash_after_id)
@@ -1091,7 +1091,7 @@ class GestifyApp(ctk.CTk):
         self._flash("Catálogo restaurado.")
 
     def _show_gesture_detail(self, name: str) -> None:
-        """RF-024: ventana con la postura de referencia y las equivalencias."""
+        """REQ-F-024: ventana con la postura de referencia y las equivalencias."""
 
         gesture = next((g for g in self.config_data["gestures"] if g["nombre"] == name), None)
         if gesture is None:
@@ -1189,7 +1189,7 @@ class GestifyApp(ctk.CTk):
 
     # ============================================================ cierre
     def _on_close(self) -> None:
-        """RF-031: confirma, guarda la configuración y detiene los hilos."""
+        """REQ-F-031: confirma, guarda la configuración y detiene los hilos."""
 
         if not messagebox.askokcancel("Salir de Gestify", "¿Deseas cerrar Gestify?",
                                       parent=self):

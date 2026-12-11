@@ -1,6 +1,8 @@
 # Gestify
 
-Aplicación de escritorio en Python para **reconocer 8 gestos estáticos de la mano** con la webcam y convertirlos en texto, comandos de interfaz, acciones internas o teclas del sistema operativo.
+**Escribe y controla tu computador con gestos de la mano.**
+
+Gestify reconoce 8 gestos estáticos con una webcam común y los convierte en texto, comandos de la interfaz, acciones o teclas del sistema operativo. Está pensado para personas con movilidad reducida, para quienes necesitan descansar del teclado y el mouse, y para presentar o controlar el equipo sin tocarlo.
 
 - Procesamiento **100 % local** (sin nube, sin servidores, sin base de datos SQL).
 - Detección de **21 landmarks** con MediaPipe.
@@ -67,7 +69,7 @@ python -m src.main
 El selector de la página **Operación** cambia el modo activo. Cada gesto tiene una equivalencia distinta por modo.
 
 ### Modo Texto
-Inserta el texto configurado en el editor, en la posición del cursor. Es el modo recomendado para demostrar la redacción.
+Inserta el texto configurado en el editor, en la posición del cursor. Es el modo principal para redactar.
 
 Con 8 gestos no se escribe texto libre como con un teclado; el catálogo permite asignar palabras o caracteres. La configuración de fábrica permite componer, por ejemplo, `Hola mundo. Gestify!`.
 
@@ -208,7 +210,10 @@ gestify/
 │   ├── test_iot.py
 │   ├── test_signal_filter.py
 │   └── test_storage.py
-├── AGENTS.md
+├── docs/
+│   ├── arquitectura.md            # Capas, hilos, pipeline, patrones y formatos de datos
+│   └── requisitos.md              # Requisitos funcionales, no funcionales y reglas
+├── CHANGELOG.md
 ├── README.md
 └── requirements.txt
 ```
@@ -247,4 +252,14 @@ pytest tests/test_storage.py -v
 
 ## 10. Privacidad
 
-Los frames se procesan en memoria RAM y se descartan después de la inferencia. Gestify no guarda video, no abre conexiones de red y no envía datos biométricos a ningún servidor.
+Los fotogramas se procesan en memoria RAM y se descartan después de la inferencia. Gestify no guarda video ni envía imágenes o datos biométricos a ningún servidor. La única comunicación de red son los eventos MQTT, que contienen solo el nombre del gesto y se limitan a `localhost`.
+
+## 11. Documentación
+
+- [Arquitectura](docs/arquitectura.md): capas, hilos, pipeline de reconocimiento, patrones de diseño y formatos de datos.
+- [Requisitos](docs/requisitos.md): requisitos funcionales y no funcionales, reglas y criterios de aceptación.
+- [Historial de cambios](CHANGELOG.md).
+
+## 12. Autoras
+
+María José Cuadros Ortega y Mariana Zuluaga Yepes.

@@ -214,7 +214,7 @@ class CameraWorker(threading.Thread):
 
     @staticmethod
     def list_cameras(max_index: int = 4) -> list[int]:
-        """Retorna los índices de cámara que se pueden abrir (RF-003).
+        """Retorna los índices de cámara que se pueden abrir (REQ-F-003).
 
         Puede tardar algunos segundos, por eso la GUI lo llama desde un hilo
         aparte. No debe usarse mientras el ``CameraWorker`` tiene la cámara.
