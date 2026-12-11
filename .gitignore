@@ -15,3 +15,7 @@ gestify_texto.txt
 Thumbs.db
 .vscode/
 .idea/
+
+# Datos del usuario
+config/vocabularios.json
+config/*.bak

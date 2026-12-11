@@ -208,6 +208,43 @@ def load_config(
         return config
 
 
+def write_json_atomic(data: Any, path: str | os.PathLike[str]) -> Path:
+    """Escribe ``data`` como JSON UTF-8 sin dejar nunca un archivo a medias.
+
+    Se escribe primero en un archivo temporal del mismo directorio y después
+    se reemplaza el destino con ``os.replace`` (operación atómica).
+    """
+
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            newline="\n",
+            dir=target.parent,
+            prefix=target.name + ".",
+            suffix=".tmp",
+            delete=False,
+        ) as tmp_file:
+            tmp_path = Path(tmp_file.name)
+            json.dump(data, tmp_file, ensure_ascii=False, indent=2)
+            tmp_file.write("\n")
+            tmp_file.flush()
+            os.fsync(tmp_file.fileno())
+
+        os.replace(tmp_path, target)
+        return target
+    except Exception:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise
+
+
 def save_config(
     config: dict[str, Any],
     path: str | os.PathLike[str] | None = None,
@@ -223,32 +260,8 @@ def save_config(
     config_path = _resolve_path(path)
     config_path.parent.mkdir(parents=True, exist_ok=True)
 
-    tmp_path: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            newline="\n",
-            dir=config_path.parent,
-            prefix=config_path.name + ".",
-            suffix=".tmp",
-            delete=False,
-        ) as tmp_file:
-            tmp_path = Path(tmp_file.name)
-            json.dump(config, tmp_file, ensure_ascii=False, indent=2)
-            tmp_file.write("\n")
-            tmp_file.flush()
-            os.fsync(tmp_file.fileno())
-
-        os.replace(tmp_path, config_path)
-        return config_path
-    except Exception:
-        if tmp_path is not None:
-            try:
-                tmp_path.unlink(missing_ok=True)
-            except OSError:
-                pass
-        raise
+    write_json_atomic(config, config_path)
+    return config_path
 
 
 def restore_defaults(path: str | os.PathLike[str] | None = None) -> dict[str, Any]:
