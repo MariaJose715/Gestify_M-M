@@ -45,6 +45,7 @@ class CameraWorker(threading.Thread):
         debounce_ms: int = 1000,
         stability_frames: int = 3,
         filter_enabled: bool = True,
+        release_ms: int = 1000,
     ) -> None:
         super().__init__(name="GestifyCameraWorker", daemon=True)
         self.frame_queue = frame_queue
@@ -57,6 +58,8 @@ class CameraWorker(threading.Thread):
         self.confidence_threshold = float(confidence_threshold)
         self.debounce_ms = int(debounce_ms)
         self.stability_frames = int(stability_frames)
+        # Tiempo mínimo sin mano para repetir el mismo gesto (REQ-F-012).
+        self.release_ms = int(release_ms)
         # Filtro One Euro sobre los landmarks; la GUI puede apagarlo en vivo
         # para comparar (asignar un bool es atómico en CPython).
         self.filter_enabled = bool(filter_enabled)
@@ -82,6 +85,7 @@ class CameraWorker(threading.Thread):
             debounce = DebounceFilter(
                 stability_frames=self.stability_frames,
                 cooldown_ms=self.debounce_ms,
+                release_ms=self.release_ms,
             )
             landmark_filter = LandmarkFilter(min_cutoff=1.0, beta=0.02)
             noise = NoiseMeter(window=30)
@@ -150,7 +154,9 @@ class CameraWorker(threading.Thread):
                     noise.reset()
                     gesture, confidence = NO_GESTURE, 0.0
 
-                emitted = debounce.update(gesture)
+                hand_present = bool(landmarks)
+                now_ms = time.perf_counter() * 1000.0
+                emitted = debounce.update(gesture, now_ms, hand_present=hand_present)
                 rgb = cv2.cvtColor(annotated, cv2.COLOR_BGR2RGB)
                 self._put_latest(self.frame_queue, rgb)
 
@@ -168,14 +174,17 @@ class CameraWorker(threading.Thread):
                     confidence=confidence,
                     stability=debounce.progress,
                     noise_db=noise.reduction_db,
+                    hand=hand_present,
                 )
 
                 if emitted:
-                    # Se adjunta el instante de emisión para que la GUI mida
-                    # la latencia gesto -> acción (RNF-002, <= 1,5 s).
+                    # REQ-NFR-001: la latencia se mide desde que empezó la
+                    # presentación estable del gesto hasta que la GUI muestra
+                    # su etiqueta, por eso se envía el inicio de la presentación.
+                    since_ms = debounce.candidate_since_ms or now_ms
                     self._put_latest(
                         self.gesture_queue,
-                        {"gesture": emitted, "t": time.perf_counter()},
+                        {"gesture": emitted, "t": since_ms / 1000.0},
                     )
 
                 elapsed = time.perf_counter() - loop_start
@@ -292,8 +301,10 @@ class CameraWorker(threading.Thread):
         stability: float,
         error: str | None = None,
         noise_db: float = 0.0,
+        hand: bool = False,
     ) -> None:
         payload = {
+            "hand": bool(hand),
             "state": state,
             "fps": float(fps),
             "gesture": gesture,
