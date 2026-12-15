@@ -387,7 +387,7 @@ def validate_config(config: dict[str, Any]) -> None:
             f"Faltan: {sorted(missing)}; sobran: {sorted(extra)}."
         )
 
-    # RN-004: no se permiten comandos, acciones ni atajos globales duplicados.
+    # REQ-F-026: no se permiten comandos, acciones ni atajos globales duplicados.
     for mode in ("comandos", "acciones", "global"):
         seen: dict[str, str] = {}
         for gesture in gestures:

@@ -2,7 +2,7 @@
 
 Todos los colores de la GUI salen de aquí para que la apariencia sea
 coherente y se pueda ajustar en un solo lugar. Los contrastes de texto sobre
-las superficies cumplen WCAG 2.1 AA (>= 4,5:1, RNF-008).
+las superficies cumplen WCAG 2.1 AA (>= 4,5:1, REQ-NFR-009).
 """
 
 from __future__ import annotations

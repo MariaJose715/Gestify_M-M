@@ -17,7 +17,6 @@ Organización de la ventana:
 
 from __future__ import annotations
 
-import os
 import queue
 import threading
 import time
@@ -81,7 +80,7 @@ MODE_NAMES = {value: key for key, value in MODE_LABELS.items()}
 MODE_HINTS = {
     "texto": "Los gestos escriben las palabras del vocabulario elegido en el editor.",
     "comandos": "Los gestos navegan entre las páginas y enfocan el editor.",
-    "acciones": "Los gestos pausan la cámara y copian, limpian o exportan el texto.",
+    "acciones": "Los gestos detienen la cámara y copian, limpian o exportan el texto.",
     "global": "Los gestos envían teclas reales al sistema operativo (diapositivas, "
               "volumen). Puede afectar otras aplicaciones.",
 }
@@ -94,10 +93,11 @@ PAGE_NAV = {
     "Red": ("Red IoT", "MQTT y tráfico"),
     "Ayuda": ("Ayuda", "Guía de uso"),
 }
+IDLE_PREVIEW_TEXT = "Cámara detenida\nPulsa «Iniciar cámara» para empezar"
 CAMERA_STATE_TEXT = {
     "Iniciando": "Iniciando",
     "Capturando": "Activa",
-    "Pausado": "Pausada",
+    "Pausado": "Detenida",
     "Error": "Error",
 }
 GESTURE_DESCRIPTIONS = {
@@ -110,7 +110,7 @@ GESTURE_DESCRIPTIONS = {
     "Pulgar Abajo": "Puño con el pulgar apuntando hacia abajo.",
     "Pellizco": "Pulgar e índice juntos; el resto flexionado.",
 }
-LATENCY_LIMIT_MS = 1500.0  # RNF-002
+LATENCY_LIMIT_MS = 1500.0  # REQ-NFR-001
 
 
 class GestifyApp(ctk.CTk):
@@ -142,7 +142,10 @@ class GestifyApp(ctk.CTk):
         self._tick = 0
 
         self.worker: CameraWorker | None = None
+        # REQ-F-001: Gestify abre con la cámara detenida; REQ-F-002: la
+        # autorización se pide la primera vez que se inicia la captura.
         self.paused = True
+        self._camera_authorized = False
         self._closing = False
         self._current_image: Any | None = None
         self._last_error: str | None = None
@@ -163,8 +166,6 @@ class GestifyApp(ctk.CTk):
 
         if self._warnings:
             self.after(700, self._show_load_warnings)
-        if os.environ.get("GESTIFY_NO_AUTOSTART") != "1":
-            self.after(150, self.start_camera)
 
     # ================================================================== UI
     def _build_ui(self) -> None:
@@ -258,7 +259,7 @@ class GestifyApp(ctk.CTk):
                                                            pady=(4, 0))
 
     def _bind_shortcuts(self) -> None:
-        """Atajos de teclado para las acciones más usadas (RNF-007)."""
+        """Atajos de teclado para las acciones más usadas (REQ-NFR-008)."""
 
         shortcuts = {
             "<Control-s>": self._save_catalog,
@@ -311,12 +312,12 @@ class GestifyApp(ctk.CTk):
                                        border_width=2, border_color=t.BORDER)
         self.video_card.grid(row=0, column=0, sticky="n")
         self.video_label = ctk.CTkLabel(
-            self.video_card, text="Cámara en pausa\nPulsa «Iniciar cámara» para empezar",
+            self.video_card, text=IDLE_PREVIEW_TEXT,
             width=576, height=432, fg_color=t.BG, corner_radius=t.RADIUS_SMALL,
             font=t.font(15), text_color=t.SUBTLE,
         )
         self.video_label.grid(row=0, column=0, padx=8, pady=8)
-        self.live_chip = ctk.CTkLabel(self.video_card, text="  EN PAUSA  ", font=t.font(10, "bold"),
+        self.live_chip = ctk.CTkLabel(self.video_card, text="  DETENIDA  ", font=t.font(10, "bold"),
                                       fg_color=t.SURFACE_ALT, text_color=t.AMBER, corner_radius=6)
         self.live_chip.place(x=22, y=22)
         self.gesture_chip = ctk.CTkLabel(self.video_card, text="", font=t.font(16, "bold"),
@@ -377,7 +378,7 @@ class GestifyApp(ctk.CTk):
         right.grid_columnconfigure((0, 1), weight=1)
         right.grid_rowconfigure(3, weight=1)
 
-        self.m_gesture = MetricCard(right, "Gesto", "—", "esperando mano")
+        self.m_gesture = MetricCard(right, "Gesto", "—", "cámara detenida")
         self.m_gesture.grid(row=0, column=0, sticky="ew", padx=(0, 6), pady=(0, 12))
         self.m_confidence = MetricCard(right, "Confianza", "—", "umbral 80 %")
         self.m_confidence.grid(row=0, column=1, sticky="ew", padx=(6, 0), pady=(0, 12))
@@ -553,9 +554,9 @@ class GestifyApp(ctk.CTk):
             "Pulsa «Iniciar cámara» en Operación (o elige otra cámara en la lista).",
             "Ubica la mano a 30–100 cm, con luz de frente y sin contraluz.",
             "Elige el modo y mantén el gesto hasta que la barra de estabilidad se llene.",
-            "Para repetir un gesto, retira la mano y vuelve a mostrarlo.",
-            "Atajos: Ctrl+S guarda el catálogo, Ctrl+E exporta el texto y F5 pausa o "
-            "reanuda la cámara.",
+            "Para repetir un gesto, retira la mano al menos 1 segundo y vuelve a mostrarlo.",
+            "Atajos: Ctrl+S guarda el catálogo, Ctrl+E exporta el texto y F5 inicia o "
+            "detiene la cámara.",
         ), start=1):
             self._help_line(steps, steps.body_row + index - 1, f"{index}", text)
 
@@ -630,6 +631,8 @@ class GestifyApp(ctk.CTk):
             return
         if self.worker is not None and self.worker.is_alive():
             return
+        if not self._request_camera_permission():
+            return
 
         self._clear_queues()
         config = self.config_data.get("system_config", {})
@@ -650,20 +653,73 @@ class GestifyApp(ctk.CTk):
         self.worker.start()
         self.paused = False
         self._last_error = None
-        self.camera_button.configure(text="Pausar cámara")
+        self.camera_button.configure(text="Detener cámara")
         self._set_badge("Iniciando")
         self._flash("Iniciando cámara...")
 
+    def _request_camera_permission(self) -> bool:
+        """REQ-F-002: pide autorización antes de acceder a la cámara.
+
+        La respuesta vale para la sesión. Si el usuario la deniega no se abre
+        la cámara, no se muestra imagen y no se inicia el reconocimiento. El
+        sistema operativo puede pedir además su propio permiso; si lo niega,
+        la cámara no abre y ``CameraWorker`` publica el error.
+        """
+
+        if self._camera_authorized:
+            return True
+        allowed = messagebox.askyesno(
+            "Autorizar cámara",
+            "Gestify necesita acceder a la cámara para reconocer tus gestos.\n\n"
+            "Las imágenes se procesan solo en la memoria de este equipo: no se "
+            "graban, no se guardan en archivos y no se envían por la red.\n\n"
+            "¿Autorizas el acceso a la cámara?",
+            parent=self,
+        )
+        if not allowed:
+            self._set_badge("Pausado")
+            self._flash("Acceso a la cámara no autorizado: el reconocimiento no se inicia.",
+                        error=True)
+            return False
+        self._camera_authorized = True
+        return True
+
     def pause_camera(self) -> None:
+        """REQ-F-006 y REQ-F-031: detiene la captura y descarta las imágenes.
+
+        Espera a que el hilo termine (lo que libera la cámara), vacía todas
+        las colas, incluido el último fotograma, y borra la imagen mostrada.
+        Solo informa «cámara detenida» cuando el hilo terminó de verdad.
+        """
+
+        stopped = True
         if self.worker is not None:
-            self.worker.stop(timeout=2.0)
+            stopped = self.worker.stop(timeout=2.0)
             self.worker = None
-        self._clear_queues(keep_frame=True)
+        self._clear_queues()
+        self._clear_preview()
         self.paused = True
-        self.camera_button.configure(text="Reanudar cámara")
-        self._set_badge("Pausado")
+        self.camera_button.configure(text="Iniciar cámara")
         self.gesture_chip.place_forget()
-        self._flash("Cámara pausada. Puedes seguir editando el texto o el catálogo.")
+        self.m_gesture.set("—", caption="cámara detenida")
+        self.m_confidence.set("—")
+        if stopped:
+            self._set_badge("Pausado")
+            self._flash("Cámara detenida y liberada. No se conserva ninguna imagen.")
+        else:
+            self._set_badge("Error")
+            self._flash("La cámara tardó en responder; se forzó su liberación.", error=True)
+
+    def _clear_preview(self) -> None:
+        """Borra el último fotograma retenido por la vista previa."""
+
+        self._current_image = None
+        try:
+            self.video_label.configure(image=None, text=IDLE_PREVIEW_TEXT)
+            # CTkLabel no suelta la imagen de su Label interno con image=None.
+            self.video_label._label.configure(image="")
+        except (tk.TclError, AttributeError):
+            pass
 
     def toggle_camera(self) -> None:
         if self.paused or self.worker is None or not self.worker.is_alive():
@@ -672,7 +728,7 @@ class GestifyApp(ctk.CTk):
             self.pause_camera()
 
     def _on_camera_select(self, label: str) -> None:
-        """REQ-F-003: cambia la fuente de video y reinicia el pipeline."""
+        """REQ-F-004: cambia la fuente de video y reinicia el pipeline."""
 
         try:
             index = int(label.split()[-1])
@@ -694,7 +750,7 @@ class GestifyApp(ctk.CTk):
 
     def _detect_cameras(self) -> None:
         if not self.paused:
-            self._flash("Pausa la cámara antes de detectar dispositivos.", error=True)
+            self._flash("Detén la cámara antes de detectar dispositivos.", error=True)
             return
         self.detect_button.configure(state="disabled", text="Buscando…")
 
@@ -784,7 +840,8 @@ class GestifyApp(ctk.CTk):
         if state == STATUS_ERROR:
             self._set_badge("Error")
             self.paused = True
-            self.camera_button.configure(text="Reanudar cámara")
+            self.camera_button.configure(text="Iniciar cámara")
+            self._clear_preview()
             error = status.get("error")
             if error and error != self._last_error:
                 self._last_error = error
@@ -794,7 +851,7 @@ class GestifyApp(ctk.CTk):
             self._set_badge("Capturando")
             self.paused = False
             self._last_error = None
-            self.camera_button.configure(text="Pausar cámara")
+            self.camera_button.configure(text="Detener cámara")
         elif state == STATUS_INIT:
             self._set_badge("Iniciando")
 
@@ -811,12 +868,17 @@ class GestifyApp(ctk.CTk):
             if noise_db > 0.05:
                 self.noise_label.configure(text=f"Ruido −{noise_db:.1f} dB")
             self.m_fps.set(f"{fps:.1f}", color=t.ACCENT if fps >= 12 else t.AMBER)
+            # REQ-F-008, REQ-F-010 y REQ-F-011: distinguir sin mano, mano
+            # sin coincidencia válida y gesto reconocido.
             if gesture != NO_GESTURE:
-                self.m_gesture.set(gesture, caption="reconocido")
-                self.gesture_chip.configure(text=f"  {gesture}  ")
+                self._show_gesture_label(gesture)
+            # El último resultado sigue visible (REQ-F-011); solo cambia el estado.
+            elif status.get("hand"):
+                self.m_gesture.caption.configure(text="gesto no reconocido")
+                self.gesture_chip.configure(text="  Gesto no reconocido  ")
                 self.gesture_chip.place(relx=0.5, rely=1.0, x=0, y=-28, anchor="s")
             else:
-                self.m_gesture.set("—", caption="esperando mano")
+                self.m_gesture.caption.configure(text="sin mano detectada")
                 self.gesture_chip.place_forget()
             if confidence:
                 color = t.ACCENT if confidence >= 0.8 else t.AMBER
@@ -828,10 +890,15 @@ class GestifyApp(ctk.CTk):
         self.stability_bar.set(stability)
         self.stability_label.configure(text=f"Estabilidad {stability * 100:.0f} %")
 
+    def _show_gesture_label(self, gesture: str) -> None:
+        self.m_gesture.set(gesture, caption="reconocido")
+        self.gesture_chip.configure(text=f"  {gesture}  ")
+        self.gesture_chip.place(relx=0.5, rely=1.0, x=0, y=-28, anchor="s")
+
     def _set_badge(self, state: str) -> None:
         color = t.STATE_COLORS.get(state, t.SUBTLE)
         self.camera_status.set(CAMERA_STATE_TEXT.get(state, state), color)
-        chip = {"Capturando": "  ● EN VIVO  ", "Pausado": "  EN PAUSA  ",
+        chip = {"Capturando": "  ● EN VIVO  ", "Pausado": "  DETENIDA  ",
                 "Error": "  SIN SEÑAL  ", "Iniciando": "  INICIANDO  "}.get(state, "")
         self.live_chip.configure(text=chip, text_color=color)
         if state in ("Pausado", "Error"):
@@ -875,7 +942,10 @@ class GestifyApp(ctk.CTk):
             self._flash(f"Modo {label} activo.")
 
     def _is_editing_input(self) -> bool:
-        """REQ-F-022: True si el foco está en un campo del catálogo o de vocabularios."""
+        """True si el foco está en un campo del catálogo o de vocabularios.
+
+        Evita que un gesto ejecute comandos mientras el usuario escribe.
+        """
 
         focused = self.focus_get()
         if not isinstance(focused, (tk.Entry, tk.Text)):
@@ -891,11 +961,20 @@ class GestifyApp(ctk.CTk):
     def _handle_gesture(self, event: Any) -> None:
         if isinstance(event, dict):
             gesture = event.get("gesture")
-            emitted_at = event.get("t")
+            presented_at = event.get("t")
         else:
-            gesture, emitted_at = event, None
+            gesture, presented_at = event, None
         if not gesture or gesture == NO_GESTURE:
             return
+
+        # REQ-NFR-001: latencia desde el inicio de la presentación estable del
+        # gesto hasta que su etiqueta queda visible en pantalla.
+        self._show_gesture_label(gesture)
+        if presented_at is not None:
+            self.update_idletasks()
+            latency = (time.perf_counter() - float(presented_at)) * 1000.0
+            color = t.ACCENT if latency <= LATENCY_LIMIT_MS else t.RED
+            self.m_latency.set(f"{latency:.0f} ms", color=color)
 
         mode = self.interpreter.mode
         if mode != "texto" and self._is_editing_input():
@@ -942,13 +1021,9 @@ class GestifyApp(ctk.CTk):
 
         if executed:
             self._flash_preview_border()
-            if emitted_at is not None:
-                latency = (time.perf_counter() - float(emitted_at)) * 1000.0
-                color = t.ACCENT if latency <= LATENCY_LIMIT_MS else t.RED
-                self.m_latency.set(f"{latency:.0f} ms", color=color)
 
     def _flash_preview_border(self) -> None:
-        """REQ-F-021: destello verde en el borde de la vista previa."""
+        """REQ-F-011: destello verde en el borde de la vista previa al activar un gesto."""
 
         if self._flash_after_id is not None:
             self.after_cancel(self._flash_after_id)
@@ -1005,6 +1080,14 @@ class GestifyApp(ctk.CTk):
         return self.textbox.get("1.0", "end-1c")
 
     def _clear_text(self) -> None:
+        """REQ-F-017 y REQ-F-022: limpiar pide confirmación si hay texto."""
+
+        if not self._get_text():
+            return
+        if not messagebox.askyesno("Limpiar texto",
+                                   "¿Deseas borrar todo el texto generado?", parent=self):
+            self._flash("Se conservó el texto.")
+            return
         self.textbox.delete("1.0", "end")
         self._flash("Texto limpiado.")
 
@@ -1265,7 +1348,7 @@ class GestifyApp(ctk.CTk):
 
     # ============================================================ cierre
     def _on_close(self) -> None:
-        """REQ-F-031: confirma, guarda la configuración y detiene los hilos."""
+        """Cierre seguro: confirma, guarda la configuración y detiene los hilos (REQ-F-031)."""
 
         if not messagebox.askokcancel("Salir de Gestify", "¿Deseas cerrar Gestify?",
                                       parent=self):
