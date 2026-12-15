@@ -1,153 +1,303 @@
 # Especificación de requisitos — Gestify
 
-Versión 1.0.0
+Este documento recoge los requisitos de la ERS v0.9 de Gestify con su numeración original: **31 requisitos funcionales** (REQ-F-001 a REQ-F-031), 12 no funcionales (REQ-NFR) y 4 de interfaz (REQ-I). Los mismos identificadores aparecen en los comentarios del código y en las historias de usuario de Jira (GEST-xx).
 
-## 1. Propósito
+## 1. Descripción del producto
 
-Este documento describe qué hace Gestify, con qué restricciones opera y cómo se verifica cada requisito. Los identificadores (`REQ-F-xxx`, `RNF-xxx`, `RN-xxx`) también aparecen en los comentarios del código, para rastrear cada requisito hasta su implementación.
+Gestify es una aplicación de escritorio que reconoce 8 gestos estáticos de una mano con una webcam y los interpreta como texto, comandos de navegación o acciones internas, según el modo elegido (Texto, Comandos o Acciones). Las imágenes se procesan solo en la memoria del equipo: no se graban, no se guardan en archivos y no se envían a destinos remotos.
 
-## 2. Descripción del producto
+La aplicación incluye además funciones complementarias (Modo Global, vocabularios, publicación por MQTT y filtro de señal). No forman parte de los 31 requisitos y se describen en el [README](../README.md) y en la [arquitectura](arquitectura.md).
 
-Gestify es una aplicación de escritorio que reconoce 8 gestos estáticos de la mano con una webcam y los convierte en texto, comandos de la interfaz, acciones internas o teclas del sistema operativo. Está pensada para personas que no pueden usar el teclado y el mouse con comodidad, o que prefieren no hacerlo: movilidad reducida, lesiones por esfuerzo repetitivo, presentaciones o entornos donde no se puede tocar el equipo.
+## 2. Requisitos funcionales (31)
 
-Todo el procesamiento ocurre en el equipo del usuario. El video nunca se guarda ni se transmite.
+Prioridad según la ERS: *Must* (obligatorio), *Should* (importante), *Could* (deseable).
 
-### 2.1 Usuarios
+### Cámara y captura
 
-| Perfil | Necesidad principal |
-|--------|---------------------|
-| Usuario final | Escribir y ejecutar acciones con gestos, con retroalimentación clara. |
-| Usuario con movilidad reducida | Un canal de entrada alternativo y una interfaz con alto contraste. |
-| Configurador | Adaptar lo que hace cada gesto en cada modo. |
-| Integrador | Recibir los gestos en otra aplicación del equipo mediante MQTT. |
+#### REQ-F-001 — Presentar pantalla inicial
 
-### 2.2 Alcance
+- **Prioridad:** Must · **Historia:** HU-01 · GEST-11
+- **Descripción:** Al abrir la aplicación, el sistema debe mostrar una pantalla principal con el estado de la cámara y los controles para iniciar el reconocimiento.
+- **Criterio de aceptación:** Dada una apertura normal, se visualizan el estado «cámara detenida» y el control «Iniciar» sin iniciar captura automáticamente.
+- **Implementación:** `GestifyApp.__init__` abre con la cámara detenida y el botón «Iniciar cámara»
+- **Verificación:** Manual
 
-**Incluido**
+#### REQ-F-002 — Solicitar autorización de cámara
 
-- Captura de video local a 640×480.
-- Reconocimiento de 8 gestos estáticos con umbral de confianza configurable.
-- Cuatro modos de interpretación: Texto, Comandos, Acciones y Global.
-- Catálogo editable, persistido en JSON, con restauración de fábrica.
-- Exportación de texto `.txt` en UTF-8 y copia al portapapeles.
-- Publicación de gestos como eventos MQTT hacia aplicaciones del mismo equipo, con análisis del tráfico.
+- **Prioridad:** Must · **Historia:** HU-02 · GEST-12
+- **Descripción:** Antes de acceder a imágenes de la cámara, el sistema debe solicitar la autorización correspondiente mediante el mecanismo del entorno de ejecución.
+- **Criterio de aceptación:** Si el usuario deniega la autorización, no se muestra imagen ni se inicia el reconocimiento; si la concede, se habilita la captura.
+- **Implementación:** `GestifyApp._request_camera_permission`; si el sistema operativo niega el permiso, `CameraWorker` publica el error
+- **Verificación:** Manual
 
-**No incluido**
+#### REQ-F-003 — Listar cámaras disponibles
 
-- Procesamiento en la nube o en servidores remotos.
-- Reconocimiento de lengua de señas continua (secuencias dinámicas).
-- Envío de datos fuera del equipo.
+- **Prioridad:** Should · **Historia:** HU-03 · GEST-13
+- **Descripción:** El sistema debe mostrar las cámaras de video detectadas y disponibles para la aplicación.
+- **Criterio de aceptación:** Con dos cámaras conectadas se muestran dos opciones distinguibles; sin cámaras, se informa que no hay dispositivos disponibles.
+- **Implementación:** `CameraWorker.list_cameras`, `GestifyApp._detect_cameras`
+- **Verificación:** `tests/test_camera.py`
 
-### 2.3 Restricciones
+#### REQ-F-004 — Seleccionar cámara
 
-- Python 3.10 o superior; Windows 10/11, Linux de 64 bits o macOS 12+.
-- Hardware de referencia: CPU Intel Core i3 / AMD Ryzen 3, 4 GB de RAM y webcam de 640×480 a 15 FPS. No requiere GPU.
-- Iluminación frontal uniforme y la mano a 30–100 cm de la cámara.
+- **Prioridad:** Should · **Historia:** HU-03 · GEST-13
+- **Descripción:** El sistema debe permitir seleccionar una cámara disponible como fuente de captura.
+- **Criterio de aceptación:** Dadas dos cámaras detectadas, al seleccionar una se utiliza esa fuente al iniciar la sesión.
+- **Implementación:** `GestifyApp._on_camera_select`
+- **Verificación:** Manual
 
-## 3. Requisitos funcionales
+#### REQ-F-005 — Iniciar captura
 
-### 3.1 Captura
+- **Prioridad:** Must · **Historia:** HU-04 · GEST-14
+- **Descripción:** El sistema debe permitir iniciar la captura de video desde la cámara autorizada, utilizando la fuente seleccionada o una fuente predeterminada cuando no se haya elegido otra.
+- **Criterio de aceptación:** Dada una cámara autorizada y disponible, al activar «Iniciar» comienza la vista previa y el estado cambia a «capturando».
+- **Implementación:** `GestifyApp.start_camera`, `CameraWorker.run`
+- **Verificación:** Manual (cámara física)
 
-| ID | Requisito | Criterio de aceptación |
-|----|-----------|------------------------|
-| REQ-F-001 | Vista previa en tiempo real | La vista previa se mantiene en ≥ 12 FPS. |
-| REQ-F-002 | Iniciar y detener la captura | Detener libera el hilo de lectura en < 500 ms. |
-| REQ-F-003 | Detectar y seleccionar cámaras | Al cambiar de cámara, el pipeline se reinicia en < 2 s. |
-| REQ-F-004 | Liberar los recursos | Al cerrar, ningún proceso retiene la cámara. |
-| REQ-F-005 | Detectar la desconexión | Si se desconecta la cámara, la aplicación pasa a pausa y alerta en ≤ 3 s. |
-| REQ-F-006 | Indicador de estado | El indicador cambia de color: activa, pausada o error. |
-| REQ-F-031 | Cierre seguro | Al cerrar se pide confirmación, se guarda la configuración y terminan los hilos. |
+#### REQ-F-006 — Detener captura
 
-### 3.2 Detección y clasificación
+- **Prioridad:** Must · **Historia:** HU-05 · GEST-15
+- **Descripción:** El sistema debe permitir detener la captura de video durante una sesión de reconocimiento.
+- **Criterio de aceptación:** Al seleccionar «Detener», deja de actualizarse la imagen y el estado cambia a «cámara detenida».
+- **Implementación:** `GestifyApp.pause_camera`, `CameraWorker.stop`
+- **Verificación:** Manual (cámara física)
 
-| ID | Requisito | Criterio de aceptación |
-|----|-----------|------------------------|
-| REQ-F-007 | Extraer 21 landmarks | El esqueleto de la mano se dibuja sobre la vista previa. |
-| REQ-F-008 | Clasificar 8 gestos | Se reconocen Mano Abierta, Puño Cerrado, Índice Arriba, Victoria, OK, Pulgar Arriba, Pulgar Abajo y Pellizco. |
-| REQ-F-009 | Umbral de confianza | Con confianza < 0,80 el resultado es «No identificado» y no se ejecuta nada. |
-| REQ-F-010 | Estabilidad temporal | El gesto debe repetirse en 3 fotogramas consecutivos. |
-| REQ-F-011 | Mostrar gesto y confianza | La interfaz muestra el nombre del gesto y el porcentaje de confianza. |
-| REQ-F-012 | Enfriamiento | Mantener un gesto 5 s lo ejecuta una sola vez por ciclo (1000 ms por defecto). |
-| REQ-F-034 | Filtro de señal | Las coordenadas se suavizan con un filtro One Euro, que se puede activar o desactivar en vivo. La interfaz muestra la reducción de ruido en dB. |
+#### REQ-F-007 — Mostrar vista previa
 
-### 3.3 Interpretación
+- **Prioridad:** Must · **Historia:** HU-04 · GEST-14
+- **Descripción:** Durante una captura activa, el sistema debe mostrar una vista previa de la imagen recibida desde la cámara.
+- **Criterio de aceptación:** Con captura activa, el usuario observa su mano en la vista previa; con captura detenida, la vista previa deja de actualizarse.
+- **Implementación:** `CameraWorker.run` → `frame_queue` → `GestifyApp._display_frame`
+- **Verificación:** Manual (cámara física)
 
-| ID | Requisito | Criterio de aceptación |
-|----|-----------|------------------------|
-| REQ-F-013 | Seleccionar el modo | El cambio de modo aplica de inmediato las equivalencias del modo nuevo. |
-| REQ-F-014 | Modo Texto | El gesto inserta el carácter o la palabra configurada. |
-| REQ-F-015 | Editor de texto | El texto se acumula en un editor que también admite edición manual. |
-| REQ-F-016 | Copiar al portapapeles | El texto queda disponible para pegarlo en otras aplicaciones. |
-| REQ-F-017 | Limpiar el texto | El editor queda vacío. |
-| REQ-F-018 | Exportar `.txt` | El archivo se guarda en UTF-8 y conserva las tildes. |
-| REQ-F-019 | Modo Comandos | Los gestos cambian de página o enfocan el editor. |
-| REQ-F-020 | Modo Acciones | Los gestos pausan o reanudan la cámara, copian, limpian o exportan el texto. |
-| REQ-F-035 | Modo Global | Los gestos envían teclas al sistema operativo (diapositivas, volumen). Activarlo requiere confirmación. |
-| REQ-F-021 | Retroalimentación visual | El borde de la vista previa destella en verde al ejecutar un gesto. |
-| REQ-F-022 | Bloqueo durante la edición | Los gestos de comandos y acciones se ignoran mientras se edita el catálogo o un vocabulario. |
-| REQ-F-036 | Vocabularios de texto | El usuario crea, renombra, duplica y elimina vocabularios con un texto por gesto, y elige cuál usa el modo Texto. El catálogo sigue disponible como vocabulario predeterminado. |
+### Reconocimiento
 
-### 3.4 Catálogo
+#### REQ-F-008 — Detectar presencia de mano
 
-| ID | Requisito | Criterio de aceptación |
-|----|-----------|------------------------|
-| REQ-F-023 | Consultar el catálogo | Se muestran los 8 gestos con sus equivalencias en cada modo. |
-| REQ-F-024 | Detalle del gesto | Una ventana muestra la postura de referencia de cada dedo y las equivalencias. |
-| REQ-F-025 | Editar las equivalencias | Los cambios se reflejan al guardar. |
-| REQ-F-026 | Validar la unicidad | Se rechazan los comandos, acciones o teclas repetidos dentro de un modo. |
-| REQ-F-027 | Persistencia en JSON | Los cambios se mantienen después de reiniciar. |
-| REQ-F-028 | Restaurar de fábrica | El catálogo vuelve a los valores predeterminados. |
+- **Prioridad:** Must · **Historia:** HU-07 · GEST-17
+- **Descripción:** El sistema debe identificar si hay una mano visible en la región de captura antes de intentar clasificar un gesto.
+- **Criterio de aceptación:** En una secuencia de prueba sin manos se muestra el estado «sin mano detectada»; al introducir una mano visible se habilita la clasificación.
+- **Implementación:** `HandTracker.process`; el estado lleva `hand` y la interfaz muestra «sin mano detectada»
+- **Verificación:** Manual (cámara física)
 
-### 3.5 Integración IoT
+#### REQ-F-009 — Clasificar gesto del catálogo
 
-| ID | Requisito | Criterio de aceptación |
-|----|-----------|------------------------|
-| REQ-F-032 | Publicar gestos por MQTT | Cada gesto reconocido se publica como JSON en `gestify/<id>/gesto`, con QoS 1. El estado del equipo se publica retenido en `gestify/<id>/estado`. |
-| REQ-F-033 | Analizar el tráfico | Se muestran mensajes, throughput, latencia de ida y vuelta (media y p95), jitter y eficiencia del protocolo. |
+- **Prioridad:** Must · **Historia:** HU-07 · GEST-17
+- **Descripción:** El sistema debe comparar el gesto de una mano detectada con el catálogo activo de ocho gestos estáticos predefinidos y producir una etiqueta cuando exista coincidencia válida.
+- **Criterio de aceptación:** En un ensayo con gestos del catálogo, cada detección válida produce una de las ocho etiquetas documentadas; nunca una etiqueta fuera del catálogo.
+- **Implementación:** `GestureClassifier.classify` (8 etiquetas)
+- **Verificación:** `tests/test_classifier.py`
 
-### 3.6 Ayuda y errores
+#### REQ-F-010 — Gestionar gesto no reconocido
 
-| ID | Requisito | Criterio de aceptación |
-|----|-----------|------------------------|
-| REQ-F-029 | Notificar los errores | Si el JSON está dañado, se avisa al usuario y se cargan valores seguros. |
-| REQ-F-030 | Guía integrada | La página Ayuda explica la postura, la distancia y cada gesto. |
+- **Prioridad:** Must · **Historia:** HU-08 · GEST-18
+- **Descripción:** Cuando el puntaje de coincidencia de la clasificación sea inferior al umbral provisional de 0,80 (escala 0–1), el sistema debe indicar «gesto no reconocido» sin producir texto ni ejecutar comandos o acciones.
+- **Criterio de aceptación:** Dada una clasificación con puntaje inferior a 0,80, aparece el mensaje y no se modifica el resultado ni se ejecuta una acción.
+- **Implementación:** `GestureClassifier.classify` (umbral 0,80); la interfaz muestra «gesto no reconocido»
+- **Verificación:** `tests/test_classifier.py`
 
-## 4. Interfaces externas
+#### REQ-F-011 — Mostrar resultado reconocido
 
-| ID | Interfaz | Detalle |
-|----|----------|---------|
-| REQ-I-001 | Cámara | `cv2.VideoCapture` (DirectShow, V4L2 o AVFoundation), 640×480. |
-| REQ-I-002 | Interfaz gráfica | CustomTkinter, ventana de al menos 1240×800, tema oscuro. |
-| REQ-I-003 | Portapapeles | `pyperclip`, con Tkinter como respaldo. |
-| REQ-I-004 | Sistema de archivos | `gestures_config.json` y `vocabularios.json` con escritura atómica; exportación `.txt` en UTF-8. |
-| REQ-I-005 | Mensajería | MQTT 3.1.1: broker interno o Mosquitto en `localhost:1883` mediante `paho-mqtt`. |
+- **Prioridad:** Must · **Historia:** HU-07 · GEST-17
+- **Descripción:** Después de reconocer válidamente un gesto, el sistema debe mostrar su etiqueta en la interfaz.
+- **Criterio de aceptación:** Tras presentar un gesto válido, se muestra la etiqueta correspondiente y permanece visible hasta un nuevo resultado o la detención.
+- **Implementación:** `GestifyApp._show_gesture_label`; el último resultado sigue visible
+- **Verificación:** Manual
 
-## 5. Requisitos no funcionales
+#### REQ-F-012 — Evitar activaciones repetidas involuntarias
 
-| ID | Atributo | Requisito |
-|----|----------|-----------|
-| RNF-001 | Rendimiento | ≥ 12 FPS en CPU. |
-| RNF-002 | Latencia | Del gesto estable a la acción: ≤ 1,5 s. La interfaz muestra la medición. |
-| RNF-003 | Arranque | Interfaz y modelo listos en ≤ 5 s. |
-| RNF-004 | Precisión | Confianza mínima de 0,80; falsos positivos en transiciones ≤ 10 %. |
-| RNF-005 | Estabilidad | 30 minutos de uso continuo sin crecimiento de memoria > 5 %. |
-| RNF-006 | Privacidad | El video vive solo en RAM. Por la red solo viajan eventos de gesto, sin imágenes y solo hacia `localhost`. |
-| RNF-007 | Accesibilidad | Funciones operables con teclado (Tab, flechas, Enter). |
-| RNF-008 | Contraste | Texto con contraste ≥ 4,5:1 (WCAG 2.1 AA). |
-| RNF-009 | Mantenibilidad | Módulos por capas, docstrings y PEP 8. |
-| RNF-010 | Portabilidad | Windows, Linux y macOS sin cambios en el código. |
+- **Prioridad:** Must · **Historia:** HU-09 · GEST-19
+- **Descripción:** El sistema debe generar una sola activación por gesto reconocido mientras la mano permanezca sosteniendo la misma postura, y permitir una nueva activación tras retirar la mano al menos un segundo.
+- **Criterio de aceptación:** Al mantener el mismo gesto durante 3 segundos se produce una sola activación; después de retirar la mano 1 segundo y repetirlo se produce otra.
+- **Implementación:** `DebounceFilter.update` (3 fotogramas, 1000 ms de enfriamiento, rearme tras 1 s sin mano)
+- **Verificación:** `tests/test_debounce.py`
 
-## 6. Reglas de negocio
+### Interpretación
 
-| ID | Regla |
-|----|-------|
-| RN-001 | No se ejecuta ningún gesto con confianza < 0,80. |
-| RN-002 | Los gestos se interpretan solo en el modo activo. |
-| RN-003 | El catálogo se valida antes de sobrescribir el archivo. |
-| RN-004 | No se repiten comandos, acciones ni teclas dentro de un mismo modo. |
-| RN-005 | Los fotogramas se descartan después de la inferencia. |
-| RN-006 | Un gesto es válido tras 3 fotogramas estables y respetando el enfriamiento de 1000 ms. |
+#### REQ-F-013 — Seleccionar modo de interpretación
 
-## 7. Verificación
+- **Prioridad:** Must · **Historia:** HU-10 · GEST-20
+- **Descripción:** El sistema debe permitir al usuario seleccionar uno de los modos «Texto», «Comandos» o «Acciones» antes o durante una sesión.
+- **Criterio de aceptación:** Al elegir un modo, la interfaz muestra el modo activo y las activaciones posteriores utilizan únicamente las asociaciones de ese modo.
+- **Implementación:** `Interpreter.set_mode`, `GestifyApp._on_mode_change`
+- **Verificación:** `tests/test_interpreter.py`
 
-La suite de `pytest` (`tests/`) verifica automáticamente los requisitos de clasificación, estabilidad, interpretación, persistencia, filtro de señal y mensajería. Los requisitos de rendimiento (RNF-001, RNF-002) se observan en vivo en las métricas de la página Operación.
+#### REQ-F-014 — Resolver equivalencia de texto
+
+- **Prioridad:** Must · **Historia:** HU-13 · GEST-23
+- **Descripción:** En el modo «Texto», el sistema debe obtener la palabra o frase asociada al gesto reconocido en la configuración activa.
+- **Criterio de aceptación:** Dado un gesto asociado a «Hola», el resultado interpretado en modo Texto es exactamente «Hola».
+- **Implementación:** `Interpreter.get_text`
+- **Verificación:** `tests/test_interpreter.py`
+
+#### REQ-F-015 — Añadir texto interpretado
+
+- **Prioridad:** Must · **Historia:** HU-13 · GEST-23
+- **Descripción:** En el modo «Texto», el sistema debe añadir a un área de salida la palabra o frase asociada a cada activación válida, conservando el orden de aparición.
+- **Criterio de aceptación:** Al activar consecutivamente gestos asociados a «Hola» y «Gracias», el área de salida presenta «Hola Gracias» en ese orden.
+- **Implementación:** `GestifyApp._insert_text`
+- **Verificación:** Manual
+
+#### REQ-F-016 — Copiar texto generado
+
+- **Prioridad:** Must · **Historia:** HU-14 · GEST-24
+- **Descripción:** El sistema debe permitir copiar al portapapeles del equipo el contenido actual del área de texto mediante un control explícito.
+- **Criterio de aceptación:** Con «Hola Gracias» en el área, al pulsar «Copiar», el portapapeles contiene exactamente «Hola Gracias».
+- **Implementación:** `GestifyApp._copy_text` (`pyperclip`)
+- **Verificación:** Manual
+
+#### REQ-F-017 — Limpiar área de texto
+
+- **Prioridad:** Must · **Historia:** HU-15 · GEST-25
+- **Descripción:** El sistema debe permitir vaciar el área de texto generado mediante un control que solicite confirmación cuando exista contenido.
+- **Criterio de aceptación:** Con texto no vacío, «Limpiar» solicita confirmación; «Cancelar» conserva el texto y «Confirmar» lo elimina.
+- **Implementación:** `GestifyApp._clear_text` (pide confirmación)
+- **Verificación:** Manual
+
+#### REQ-F-018 — Exportar texto a archivo
+
+- **Prioridad:** Could · **Historia:** HU-16 · GEST-26
+- **Descripción:** El sistema debe permitir guardar el texto generado en un archivo local de formato TXT mediante una acción explícita del usuario.
+- **Criterio de aceptación:** Con texto generado, al elegir «Guardar TXT» se crea un archivo UTF-8 cuyo contenido coincide con el área de texto.
+- **Implementación:** `storage.export_text`, `GestifyApp._export_text`
+- **Verificación:** `tests/test_storage.py`
+
+#### REQ-F-019 — Resolver equivalencia de comando
+
+- **Prioridad:** Must · **Historia:** HU-11 · GEST-21
+- **Descripción:** En el modo «Comandos», el sistema debe obtener el comando de navegación interna asociado al gesto reconocido según la configuración activa.
+- **Criterio de aceptación:** Dado un gesto asociado a «Ir al catálogo», se identifica ese comando y no se agrega texto al mensaje.
+- **Implementación:** `Interpreter.get_command`
+- **Verificación:** `tests/test_interpreter.py`
+
+#### REQ-F-020 — Ejecutar comando de navegación
+
+- **Prioridad:** Must · **Historia:** HU-11 · GEST-21
+- **Descripción:** El sistema debe ejecutar dentro de su propia interfaz el comando de navegación obtenido de un gesto válido.
+- **Criterio de aceptación:** Dado el comando «Ir al catálogo», la vista activa cambia al catálogo; no se ejecutan acciones en aplicaciones externas.
+- **Implementación:** `GestifyApp._run_command`
+- **Verificación:** Manual
+
+#### REQ-F-021 — Resolver equivalencia de acción
+
+- **Prioridad:** Must · **Historia:** HU-12 · GEST-22
+- **Descripción:** En el modo «Acciones», el sistema debe identificar la operación interna asociada al gesto reconocido en la configuración activa.
+- **Criterio de aceptación:** Dado un gesto asociado a «Copiar texto», se selecciona esa operación sin cambiar de modo ni agregar texto.
+- **Implementación:** `Interpreter.get_action`
+- **Verificación:** `tests/test_interpreter.py`
+
+#### REQ-F-022 — Ejecutar acción interna
+
+- **Prioridad:** Must · **Historia:** HU-12 · GEST-22
+- **Descripción:** El sistema debe ejecutar la operación interna asociada a un gesto válido del modo «Acciones», respetando las confirmaciones exigidas por dicha operación.
+- **Criterio de aceptación:** Dado «Copiar texto», se copia el contenido; dada «Limpiar texto» con contenido, se solicita confirmación antes de borrar.
+- **Implementación:** `GestifyApp._run_action`
+- **Verificación:** Manual
+
+### Catálogo
+
+#### REQ-F-023 — Consultar catálogo de gestos
+
+- **Prioridad:** Must · **Historia:** HU-17 · GEST-27
+- **Descripción:** El sistema debe mostrar una lista de los ocho gestos reconocibles del catálogo activo.
+- **Criterio de aceptación:** Al abrir «Catálogo», se visualizan ocho elementos con nombre identificable, sin elementos ajenos al catálogo.
+- **Implementación:** `GestifyApp._build_catalog_page`
+- **Verificación:** Manual
+
+#### REQ-F-024 — Consultar detalle de gesto
+
+- **Prioridad:** Should · **Historia:** HU-17 · GEST-27
+- **Descripción:** El sistema debe permitir consultar para cada gesto del catálogo una descripción de la postura y sus equivalencias en los tres modos.
+- **Criterio de aceptación:** Al abrir un gesto, se muestra su descripción y las asociaciones de Texto, Comandos y Acciones vigentes.
+- **Implementación:** `GestifyApp._show_gesture_detail`
+- **Verificación:** Manual
+
+#### REQ-F-025 — Editar asociación de gesto
+
+- **Prioridad:** Should · **Historia:** HU-18 · GEST-28
+- **Descripción:** El sistema debe permitir modificar la salida asociada a un gesto del catálogo para uno de los tres modos, sin alterar el gesto que reconoce el modelo.
+- **Criterio de aceptación:** Al cambiar la asociación textual de un gesto a «Buenos días», el siguiente reconocimiento en modo Texto produce «Buenos días».
+- **Implementación:** `GestifyApp._collect_catalog_config`, `GestifyApp._save_catalog`
+- **Verificación:** `tests/test_storage.py`
+
+#### REQ-F-026 — Validar asociaciones configuradas
+
+- **Prioridad:** Should · **Historia:** HU-18 · GEST-28
+- **Descripción:** Antes de guardar una asociación, el sistema debe rechazar valores vacíos y operaciones que no pertenezcan al conjunto permitido para el modo seleccionado.
+- **Criterio de aceptación:** Una asociación vacía o un comando inexistente genera un mensaje de error y no modifica la configuración vigente.
+- **Implementación:** `storage.validate_config`, `Interpreter.validate_config_values`
+- **Verificación:** `tests/test_storage.py`, `tests/test_interpreter.py`
+
+#### REQ-F-027 — Conservar configuración local
+
+- **Prioridad:** Should · **Historia:** HU-18 · GEST-28
+- **Descripción:** El sistema debe guardar localmente las asociaciones válidas de los gestos y recuperarlas en la siguiente apertura de la aplicación.
+- **Criterio de aceptación:** Después de cambiar una asociación, cerrar y abrir la aplicación, se recupera el mismo valor en 10 de 10 pruebas.
+- **Implementación:** `storage.save_config` / `load_config` (escritura atómica en JSON)
+- **Verificación:** `tests/test_storage.py`
+
+#### REQ-F-028 — Restablecer asociaciones predeterminadas
+
+- **Prioridad:** Should · **Historia:** HU-19 · GEST-29
+- **Descripción:** El sistema debe permitir restablecer las asociaciones originales del catálogo después de una confirmación del usuario.
+- **Criterio de aceptación:** Tras modificar dos asociaciones, al confirmar «Restablecer», ambas recuperan sus valores predeterminados.
+- **Implementación:** `storage.restore_defaults`, `GestifyApp._reset_catalog`
+- **Verificación:** `tests/test_storage.py`
+
+### Fallos y ayuda
+
+#### REQ-F-029 — Informar fallos de cámara
+
+- **Prioridad:** Must · **Historia:** HU-06 · GEST-16
+- **Descripción:** El sistema debe informar al usuario cuando no exista cámara disponible, se deniegue el permiso o se interrumpa la captura, sin continuar interpretando gestos.
+- **Criterio de aceptación:** En cada una de las tres condiciones, se presenta un mensaje específico y no se ejecutan nuevas activaciones hasta restablecer la captura.
+- **Implementación:** `CameraWorker._publish_error` (sin cámara, permiso denegado, señal perdida), `GestifyApp._apply_status`
+- **Verificación:** Manual (cámara física)
+
+#### REQ-F-030 — Mostrar instrucciones de uso
+
+- **Prioridad:** Should · **Historia:** HU-20 · GEST-30
+- **Descripción:** El sistema debe proporcionar instrucciones visibles para ubicar la mano, iniciar o detener la captura y cambiar el modo de interpretación.
+- **Criterio de aceptación:** Desde la pantalla principal se accede a instrucciones que describen esas tres operaciones y el alcance limitado del catálogo.
+- **Implementación:** `GestifyApp._build_help_page`
+- **Verificación:** Manual
+
+#### REQ-F-031 — Descartar imágenes temporales al detener
+
+- **Prioridad:** Must · **Historia:** HU-05 · GEST-15
+- **Descripción:** Al detener una sesión, el sistema debe liberar los fotogramas temporales utilizados para el reconocimiento y no conservarlos como archivos persistentes.
+- **Criterio de aceptación:** Tras detener la captura, no existen archivos de imagen o video generados por la sesión y el búfer de captura deja de estar disponible para nuevas clasificaciones.
+- **Implementación:** `GestifyApp.pause_camera` y `_clear_preview`: el hilo termina, se vacían las colas y se borra la vista previa; nunca se escriben imágenes a disco
+- **Verificación:** Manual
+
+## 3. Requisitos no funcionales
+
+| ID | Atributo | Prioridad | Criterio de aceptación |
+|----|----------|-----------|------------------------|
+| REQ-NFR-001 | Latencia de reconocimiento | Must | Prueba de 200 presentaciones de gestos del catálogo; al menos 190 muestran la etiqueta en ≤1,5 s, con cámara a 640×480 y equipo de referencia documentado. |
+| REQ-NFR-002 | Fluidez de vista previa | Should | Se registra la tasa de cuadros durante 10 minutos; el promedio es ≥12 FPS. |
+| REQ-NFR-003 | Exactitud del reconocimiento | Must | Con 3 participantes, 8 gestos y 10 intentos por gesto y participante (240 intentos), al menos 204 clasificaciones coinciden con la etiqueta esperada. |
+| REQ-NFR-004 | Control de falsos positivos | Must | De 100 presentaciones de gestos no catalogados, no más de 10 producen una activación de texto, comando o acción. |
+| REQ-NFR-005 | Tiempo de aviso ante fallo de cámara | Must | En 10 desconexiones controladas, el mensaje aparece en ≤3 s en los 10 ensayos. |
+| REQ-NFR-006 | Procesamiento local de imágenes | Must | Con una captura de tráfico de red durante una sesión de 15 minutos, no se detecta envío de fotogramas, video ni derivados de imagen a destinos remotos. |
+| REQ-NFR-007 | Ausencia de grabación automática | Must | Antes y después de una sesión de 15 minutos se inspeccionan los directorios de datos de la aplicación y no aparecen archivos de imagen o video creados por la sesión. |
+| REQ-NFR-008 | Operación por teclado | Should | En una prueba de recorrido, el 100 % de los controles visibles se alcanza mediante Tab y se activa con Enter o Espacio, según corresponda. |
+| REQ-NFR-009 | Contraste de texto | Should | Una inspección con herramienta de contraste confirma ≥4,5:1 en todas las etiquetas y textos informativos evaluados. |
+| REQ-NFR-010 | Tiempo de apertura | Should | En 10 aperturas desde estado cerrado, las 10 muestran la pantalla inicial utilizable en ≤5 s. |
+| REQ-NFR-011 | Compatibilidad con cámaras habituales | Must | En el equipo de prueba se ejecutan sesiones de 5 minutos con una cámara integrada y otra USB; ambas entregan vista previa y permiten reconocimiento. |
+| REQ-NFR-012 | Estabilidad de sesión | Should | Una prueba de 30 minutos con gestos intermitentes finaliza sin cierres inesperados y el control «Detener» responde al concluir. |
+
+## 4. Requisitos de interfaces externas
+
+| ID | Interfaz | Prioridad | Criterio de aceptación |
+|----|----------|-----------|------------------------|
+| REQ-I-001 | Interfaz de cámara | Must | Con una cámara compatible que entregue 640×480, el sistema obtiene imágenes y muestra la vista previa durante 5 minutos. |
+| REQ-I-002 | Interfaz visual de usuario | Must | Mediante inspección de la aplicación se localizan y utilizan los seis elementos indicados desde sus vistas correspondientes. |
+| REQ-I-003 | Interfaz con portapapeles | Must | Tras copiar «Hola Gracias», pegar en un editor de texto produce exactamente «Hola Gracias». |
+| REQ-I-004 | Interfaz con almacenamiento local | Should | Después de guardar preferencias y exportar texto, se identifican solo esos archivos; no se generan grabaciones de cámara. |
+
+## 5. Verificación
+
+- **Pruebas automáticas:** `pytest` (carpeta `tests/`) cubre clasificación, estabilidad y rearme, interpretación, persistencia, validación y exportación.
+- **Pruebas manuales:** los requisitos marcados como *Manual* se verifican con la aplicación abierta siguiendo su criterio de aceptación.
+- **Pruebas experimentales:** los requisitos no funcionales (latencia, FPS, exactitud, falsos positivos, aviso ante fallo, privacidad, apertura y estabilidad) se verifican con los ensayos que indica cada criterio. La página Operación muestra FPS y latencia en vivo como apoyo, pero no reemplaza esos ensayos.

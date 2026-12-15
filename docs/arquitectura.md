@@ -60,7 +60,7 @@ Gestify sigue una **arquitectura por capas dirigida por eventos**. El procesamie
 | Detección de cámaras | Probar los índices de cámara sin bloquear la interfaz. | Devuelve el resultado por `_ui_queue`. |
 | Cliente MQTT (opcional) | Red con Mosquitto (`paho-mqtt`). | Llama al analizador, protegido con `threading.Lock`. |
 
-El `CameraWorker` nunca toca widgets. Cada evento de gesto lleva su marca `perf_counter()`, de modo que la interfaz mide la latencia gesto → acción (RNF-002).
+El `CameraWorker` nunca toca widgets. Cada evento de gesto lleva el instante en que empezó la presentación estable del gesto, de modo que la interfaz mide la latencia hasta que la etiqueta queda visible (REQ-NFR-001).
 
 ## 3. Pipeline de reconocimiento
 
@@ -69,8 +69,8 @@ Webcam 640×480
   → HandTracker (MediaPipe): 21 landmarks (x, y, z)
   → LandmarkFilter (One Euro por coordenada) + NoiseMeter (dB)
   → GestureClassifier: normaliza por muñeca y tamaño de palma → gesto + confianza
-  → umbral ≥ 0,80 (RN-001)
-  → DebounceFilter: 3 fotogramas estables + enfriamiento de 1000 ms (RN-006)
+  → umbral ≥ 0,80 (REQ-F-010)
+  → DebounceFilter: 3 fotogramas estables, enfriamiento de 1000 ms y rearme tras 1 s sin mano (REQ-F-012)
   → gesture_queue
 ```
 
@@ -184,7 +184,7 @@ Con QoS 1 se suma el PUBACK (4 B). La eficiencia del protocolo es `carga útil /
 
 ## 7. Seguridad y privacidad
 
-- Los fotogramas solo existen en memoria y se descartan tras la inferencia (RN-005).
+- Los fotogramas solo existen en memoria y se descartan tras la inferencia; al detener la captura se vacían las colas y se borra la vista previa (REQ-F-031).
 - `MosquittoBroker` rechaza cualquier host que no sea `localhost`, `127.0.0.1` o `::1`.
 - Por MQTT solo viajan nombres de gestos y metadatos, nunca imágenes.
 - El Modo Global pide confirmación porque envía teclas reales a otras aplicaciones.

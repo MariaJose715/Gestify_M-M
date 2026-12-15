@@ -4,7 +4,7 @@
 
 Gestify reconoce 8 gestos estáticos con una webcam común y los convierte en texto, comandos de la interfaz, acciones o teclas del sistema operativo. Está pensado para personas con movilidad reducida, para quienes necesitan descansar del teclado y el mouse, y para presentar o controlar el equipo sin tocarlo.
 
-- Procesamiento **100 % local** (sin nube, sin servidores, sin base de datos SQL).
+- El video se procesa **solo en el equipo**: no se graba, no se guarda en archivos y no se envía por la red.
 - Detección de **21 landmarks** con MediaPipe.
 - **Filtro One Euro** sobre las coordenadas de la mano: elimina el temblor sin agregar retardo.
 - Clasificación geométrica invariante a escala y distancia.
@@ -55,14 +55,22 @@ pip install -r requirements.txt
 python -m src.main
 ```
 
-La aplicación abre la cámara automáticamente. Si no hay cámara o está ocupada, muestra el estado en rojo y permite reintentar.
+Gestify abre con la cámara **detenida**. Pulsa **Iniciar cámara**: la primera vez en cada sesión pide autorizar el acceso a la cámara. Si no lo autorizas, no se muestra imagen ni se inicia el reconocimiento.
 
-Para abrir la interfaz sin iniciar la cámara (útil para pruebas):
+Estados que muestra la tarjeta **Gesto**:
 
-```powershell
-$env:GESTIFY_NO_AUTOSTART="1"
-python -m src.main
-```
+| Situación | Mensaje |
+|-----------|---------|
+| Cámara detenida | *cámara detenida* |
+| Cámara activa sin mano | *sin mano detectada* |
+| Mano visible sin coincidencia válida (confianza < 0,80) | *gesto no reconocido* |
+| Mano visible con coincidencia válida | nombre del gesto |
+
+El último gesto reconocido sigue visible hasta que haya otro resultado o se detenga la cámara.
+
+Cada postura sostenida se activa **una sola vez**. Para repetir el mismo gesto, retira la mano del cuadro durante **al menos 1 segundo**.
+
+Al pulsar **Detener cámara**, Gestify espera a que el hilo de captura termine, libera la cámara, vacía las colas y borra la última imagen de la vista previa. Si no hay cámara, está ocupada o se desconecta, muestra un mensaje específico y deja de interpretar gestos.
 
 ## 4. Modos de operación
 
@@ -218,7 +226,7 @@ gestify/
 ├── docs/
 │   ├── arquitectura.md            # Capas, hilos, pipeline, patrones y formatos de datos
 │   ├── guia_de_usuario.md         # Uso, personalización y solución de problemas
-│   └── requisitos.md              # Requisitos funcionales, no funcionales y reglas
+│   └── requisitos.md              # Los 31 requisitos funcionales de la ERS y su verificación
 ├── CHANGELOG.md
 ├── README.md
 └── requirements.txt
@@ -264,7 +272,7 @@ Los fotogramas se procesan en memoria RAM y se descartan después de la inferenc
 
 - [Guía de usuario](docs/guia_de_usuario.md): primer uso, gestos, catálogo, atajos, MQTT y solución de problemas.
 - [Arquitectura](docs/arquitectura.md): capas, hilos, pipeline de reconocimiento, patrones de diseño y formatos de datos.
-- [Requisitos](docs/requisitos.md): requisitos funcionales y no funcionales, reglas y criterios de aceptación.
+- [Requisitos](docs/requisitos.md): los 31 requisitos funcionales de la ERS, los no funcionales y de interfaz, con sus criterios de aceptación y dónde se implementa cada uno.
 - [Historial de cambios](CHANGELOG.md).
 
 ## 12. Autoras

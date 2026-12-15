@@ -19,10 +19,10 @@ En Linux o macOS, activa el entorno con `source .venv/bin/activate`.
 ## 3. Primer uso
 
 1. Abre Gestify con `python -m src.main`.
-2. La cámara se inicia sola. En la barra lateral, el estado **Cámara** debe decir *Activa*.
-3. Si tienes varias cámaras, pausa la cámara, pulsa **Detectar** y elige una en la lista.
+2. Gestify abre con la cámara detenida. Pulsa **Iniciar cámara** y autoriza el acceso cuando lo pida. En la barra lateral, el estado **Cámara** debe pasar a *Activa*.
+3. Si tienes varias cámaras, detén la cámara, pulsa **Detectar** y elige una en la lista.
 4. Muestra un gesto y mantenlo quieto hasta que la barra de **Estabilidad** se llene.
-5. Para repetir el mismo gesto, retira la mano y vuelve a mostrarlo.
+5. Para repetir el mismo gesto, retira la mano del cuadro al menos 1 segundo y vuelve a mostrarlo.
 
 ## 4. Los 8 gestos
 
@@ -45,7 +45,7 @@ En **Catálogo**, el botón **Ver** de cada gesto muestra la posición de cada d
 |------|----------------|
 | Texto | Escribir en el editor las palabras del vocabulario elegido (ver sección 6). |
 | Comandos | Cambiar de página o enfocar el editor. |
-| Acciones | Pausar la cámara y copiar, limpiar o exportar el texto. |
+| Acciones | Detener la cámara y copiar, limpiar o exportar el texto. Limpiar pide confirmación. |
 | Global | Enviar teclas a otras aplicaciones, por ejemplo para pasar diapositivas o subir el volumen. Pide confirmación antes de activarse. |
 
 ## 6. Vocabularios: cambiar lo que escribe cada gesto
@@ -72,7 +72,7 @@ Un mismo comando, acción o tecla no puede repetirse dentro de un modo. **Restau
 |-------|--------|
 | `Ctrl+S` | Guardar el catálogo. |
 | `Ctrl+E` | Exportar el texto a `.txt`. |
-| `F5` | Pausar o reanudar la cámara. |
+| `F5` | Iniciar o detener la cámara. |
 
 ## 9. Conectar otra aplicación (MQTT)
 
@@ -93,7 +93,7 @@ Cada mensaje es un JSON con el gesto, el modo, la acción ejecutada y la confian
 | Problema | Qué hacer |
 |----------|-----------|
 | La cámara no abre | Cierra otras aplicaciones que la usen (videollamadas) y pulsa **Reintentar**. |
-| Hay varias cámaras y abre la incorrecta | Pausa la cámara, pulsa **Detectar** y elige otra. |
+| Hay varias cámaras y abre la incorrecta | Detén la cámara, pulsa **Detectar** y elige otra. |
 | El gesto no se reconoce | Mejora la luz, acerca la mano y muestra la palma completa a la cámara. |
 | El gesto cambia o parpadea | Verifica que el **Filtro One Euro** esté activo en la tarjeta *Señal*. |
 | Un gesto se ejecuta dos veces | Retira la mano entre repeticiones. |
