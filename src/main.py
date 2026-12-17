@@ -821,6 +821,25 @@ class GestifyApp(ctk.CTk):
             if not self.paused:
                 self._apply_status(status)
 
+        # Watchdog de cámara (REQ-F-029 y REQ-NFR-005).
+        if (
+            not self.paused
+            and self.worker is not None
+            and self.worker.capture_stalled
+        ):
+            self.worker.request_stop()
+
+            self._apply_status({
+                "state": STATUS_ERROR,
+                "error": (
+                    "Se perdió la señal de video. "
+                    "Verifica la conexión de la cámara."
+                ),
+                "fps": 0.0,
+                "confidence": 0.0,
+                "stability": 0.0,
+            })
+
         latest_frame: Any | None = None
         while True:
             try:

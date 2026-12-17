@@ -28,6 +28,7 @@ STATUS_INIT = "Iniciando"
 STATUS_CAPTURING = "Capturando"
 STATUS_ERROR = "Error"
 
+CAMERA_TIMEOUT_S = 2.0
 
 class CameraWorker(threading.Thread):
     """Captura video, extrae landmarks, clasifica y publica eventos."""
@@ -67,6 +68,7 @@ class CameraWorker(threading.Thread):
         self._stop_event = threading.Event()
         self._cap: Any | None = None
         self._last_error: str | None = None
+        self._last_frame_at: float | None = None
 
     def run(self) -> None:
         tracker: HandTracker | None = None
@@ -105,9 +107,11 @@ class CameraWorker(threading.Thread):
                 return
 
             self._cap = cap
+            print(f"Backend de cámara activo: {cap.getBackendName()}")
             cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
             cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.height)
             cap.set(cv2.CAP_PROP_FPS, self.target_fps)
+            self._last_frame_at = time.monotonic()
             self._publish_status(
                 state=STATUS_CAPTURING,
                 fps=0.0,
@@ -125,21 +129,34 @@ class CameraWorker(threading.Thread):
             while not self._stop_event.is_set():
                 loop_start = time.perf_counter()
                 ok, frame = cap.read()
+
                 if self._stop_event.is_set():
                     return
 
-                if not ok or frame is None:
+                valid_frame = (
+                    ok
+                    and frame is not None
+                    and frame.size > 0
+                    and frame.ndim == 3
+                    and frame.shape[2] == 3
+                )
+
+                if not valid_frame:
                     failed_reads += 1
+
                     if failed_reads >= 10:
                         self._publish_error(
                             "Se perdió la señal de video. Reconecta la cámara "
-                            "y presiona 'Reintentar'."
+                            "y presiona 'Iniciar cámara'."
                         )
                         return
+
                     self._stop_event.wait(0.05)
                     continue
 
                 failed_reads = 0
+                self._last_frame_at = time.monotonic()
+
                 # Vista tipo espejo, más natural para el usuario.
                 frame = cv2.flip(frame, 1)
                 annotated, landmarks = tracker.process(frame)
@@ -216,10 +233,27 @@ class CameraWorker(threading.Thread):
         """La sesión no está detenida ni en proceso de cierre o error."""
         return self.is_alive() and not self._stop_event.is_set()
 
+    @property
+    def capture_stalled(self) -> bool:
+        """Detecta una interrupción prolongada de la captura."""
+
+        last_frame_at = self._last_frame_at
+
+        return (
+            self.accepts_events
+            and last_frame_at is not None
+            and time.monotonic() - last_frame_at >= CAMERA_TIMEOUT_S
+        )
+
+    def request_stop(self) -> None:
+        """Solicita detener la captura sin bloquear la interfaz."""
+        self._stop_event.set()
+
     def stop(self, timeout: float = 2.0) -> bool:
         """Solicita detenerse; el hilo de captura libera su propio recurso."""
 
         self._stop_event.set()
+
         if self.is_alive():
             self.join(timeout=timeout)
         return not self.is_alive()
@@ -259,6 +293,7 @@ class CameraWorker(threading.Thread):
         def try_backend(backend: int | None) -> Any | None:
             if self._stop_event.is_set():
                 return None
+
             try:
                 cap = (
                     cv2.VideoCapture(self.camera_index)
@@ -270,6 +305,7 @@ class CameraWorker(threading.Thread):
                 return None
 
             self._cap = cap
+
             if cap.isOpened():
                 return cap
 
@@ -277,21 +313,26 @@ class CameraWorker(threading.Thread):
                 cap.release()
             except Exception:
                 pass
+
             self._cap = None
             return None
 
         if sys.platform.startswith("win"):
-            for backend in (cv2.CAP_DSHOW, cv2.CAP_MSMF):
+            for backend in (cv2.CAP_MSMF, cv2.CAP_DSHOW):
                 cap = try_backend(backend)
                 if cap is not None:
                     return cap
+
             return try_backend(None)
 
         cap = try_backend(None)
+
         if cap is not None:
             return cap
+
         if sys.platform.startswith("linux"):
             return try_backend(cv2.CAP_V4L2)
+
         return None
 
     def _publish_status(
