@@ -325,9 +325,9 @@ Las actividades complementarias de corrección, integración y validación se ex
 | Entregable | Acceso |
 |---|---|
 | Código fuente, documentación e historial de commits | [Repositorio Gestify](https://github.com/MariaJose715/Gestify_M-M) |
-| Proyecto Jira: Product Backlog, Sprint Backlog, estimaciones, responsables y evidencias | Pendiente de incorporar el enlace directo al proyecto Jira |
-| Resumen de cierre, validación funcional y de RNF, Review y Retrospective | Incidencia GEST-63 — pendiente de incorporar su enlace directo |
-| Video demostrativo (máximo 12 minutos) | Pendiente de incorporar el enlace compartido de Google Drive |
+| Proyecto Jira: Product Backlog, Sprint Backlog, estimaciones, responsables y evidencias | [Consultar proyecto Jira](https://gestify-unal.atlassian.net/jira/software/projects/GEST/boards/1?filter=&groupBy=none&sprint=) |
+| Resumen de cierre, validación funcional y de RNF, Review y Retrospective | [Consultar GEST-63](https://gestify-unal.atlassian.net/browse/GEST-63) |
+| Video demostrativo (máximo 12 minutos) | [Ver video demostrativo en Google Drive](https://drive.google.com/drive/u/0/folders/1RZb-GzEeSL8KOrMRRiWiOwlgMkPzBWsF) |
 
 El repositorio conserva el historial de cambios y la rama `main` contiene la versión de trabajo actualizada. La versión de código utilizada para la última validación técnica corresponde al commit `22e66e2`. Las actualizaciones posteriores deben conservar su trazabilidad y ajustarse a las condiciones de entrega establecidas por el docente.
 
