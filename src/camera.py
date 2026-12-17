@@ -107,7 +107,6 @@ class CameraWorker(threading.Thread):
                 return
 
             self._cap = cap
-            print(f"Backend de cámara activo: {cap.getBackendName()}")
             cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
             cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.height)
             cap.set(cv2.CAP_PROP_FPS, self.target_fps)
