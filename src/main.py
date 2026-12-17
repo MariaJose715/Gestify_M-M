@@ -146,6 +146,7 @@ class GestifyApp(ctk.CTk):
         # autorización se pide la primera vez que se inicia la captura.
         self.paused = True
         self._camera_authorized = False
+        self._camera_scan_active = False
         self._closing = False
         self._current_image: Any | None = None
         self._last_error: str | None = None
@@ -629,8 +630,22 @@ class GestifyApp(ctk.CTk):
     def start_camera(self) -> None:
         if self._closing:
             return
-        if self.worker is not None and self.worker.is_alive():
+
+        if self._camera_scan_active:
+            self._flash(
+                "Espera a que termine la detección de cámaras.",
+                error=True
+            )
             return
+
+        if self.worker is not None and self.worker.is_alive():
+            if self.paused:
+                self._flash(
+                    "La captura anterior todavía se está cerrando.",
+                    error=True
+                )
+            return
+
         if not self._request_camera_permission():
             return
 
@@ -749,27 +764,71 @@ class GestifyApp(ctk.CTk):
         self._flash(f"Fuente de video: cámara {index}.")
 
     def _detect_cameras(self) -> None:
-        if not self.paused:
-            self._flash("Detén la cámara antes de detectar dispositivos.", error=True)
+        if self._closing or self._camera_scan_active:
             return
-        self.detect_button.configure(state="disabled", text="Buscando…")
+
+        if not self.paused or (
+            self.worker is not None and self.worker.is_alive()
+        ):
+            self._flash(
+                "Detén la cámara antes de detectar dispositivos.",
+                error=True
+            )
+            return
+
+        if not self._request_camera_permission():
+            return
+
+        self._camera_scan_active = True
+        self.detect_button.configure(
+            state="disabled",
+            text="Buscando…"
+        )
 
         def work() -> None:
-            found = CameraWorker.list_cameras()
-            self._ui_queue.put(lambda: self._on_cameras_detected(found))
+            try:
+                found = CameraWorker.list_cameras()
+            except Exception:
+                found = []
 
-        threading.Thread(target=work, name="GestifyCameraScan", daemon=True).start()
+            self._ui_queue.put(
+                lambda: self._on_cameras_detected(found)
+            )
+
+        threading.Thread(
+            target=work,
+            name="GestifyCameraScan",
+            daemon=True
+        ).start()
 
     def _on_cameras_detected(self, found: list[int]) -> None:
-        self.detect_button.configure(state="normal", text="Detectar")
+        self._camera_scan_active = False
+
+        self.detect_button.configure(
+            state="normal",
+            text="Detectar"
+        )
+
         if not found:
-            self._flash("No se encontró ninguna cámara disponible.", error=True)
+            self._flash(
+                "No se encontró ninguna cámara disponible.",
+                error=True
+            )
             return
-        self.camera_menu.configure(values=[f"Cámara {i}" for i in found])
-        if self.camera_var.get() not in [f"Cámara {i}" for i in found]:
+
+        self.camera_menu.configure(
+            values=[f"Cámara {i}" for i in found]
+        )
+
+        if self.camera_var.get() not in [
+            f"Cámara {i}" for i in found
+        ]:
             self.camera_var.set(f"Cámara {found[0]}")
             self._on_camera_select(self.camera_var.get())
-        self._flash(f"Cámaras disponibles: {', '.join(str(i) for i in found)}.")
+
+        self._flash(
+            f"Cámaras disponibles: {', '.join(str(i) for i in found)}."
+        )
 
     def _clear_queues(self, keep_frame: bool = False) -> None:
         queues = [self.status_queue, self.gesture_queue]
