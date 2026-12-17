@@ -6,7 +6,7 @@ Gestify reconoce 8 gestos estáticos con una webcam común y los convierte en te
 
 - El video se procesa **solo en el equipo**: no se graba, no se guarda en archivos y no se envía por la red.
 - Detección de **21 landmarks** con MediaPipe.
-- **Filtro One Euro** sobre las coordenadas de la mano: elimina el temblor sin agregar retardo.
+- **Filtro One Euro** sobre las coordenadas de la mano: atenúa el temblor y limita el retardo mediante una frecuencia de corte adaptativa.
 - Clasificación geométrica invariante a escala y distancia.
 - Interfaz **CustomTkinter** con barra lateral, osciloscopio de la señal, métricas en vivo (FPS, confianza, latencia) y editor de catálogo con listas desplegables.
 - **Integración IoT por MQTT**: cada gesto se publica como evento para otras aplicaciones, con un analizador de tráfico (throughput, latencia, jitter y eficiencia del protocolo).
@@ -14,9 +14,15 @@ Gestify reconoce 8 gestos estáticos con una webcam común y los convierte en te
 
 ---
 
+## Alcance del Sprint 1 — MVP
+
+El incremento comprometido comprende 10 historias de usuario (49 puntos de historia): estado y controles de cámara (GEST-11), autorización (GEST-12), inicio y vista previa (GEST-14), detención y descarte de imágenes (GEST-15), gestión de fallos (GEST-16), reconocimiento del catálogo (GEST-17), gestos no reconocidos (GEST-18), prevención de activaciones repetidas (GEST-19), generación de texto (GEST-23) y exportación TXT (GEST-26).
+
+El repositorio también incluye otros modos de operación, vocabularios e integración MQTT. Estas funcionalidades adicionales se documentan aquí, pero no forman parte de las diez historias comprometidas en el Sprint 1.
+
 ## 1. Requisitos
 
-- Python **3.10 o superior** (probado con 3.13).
+- Python **3.10 o superior**, sujeto a la compatibilidad de las dependencias. Entorno de validación confirmado: Windows con Python 3.13.2.
 - Webcam de 640×480 o superior.
 - Windows 10/11, Linux o macOS.
 - En Linux, `pyautogui` puede requerir dependencias del sistema para el Modo Global (por ejemplo `xclip`, `xsel` o las librerías de X11).
@@ -55,7 +61,7 @@ pip install -r requirements.txt
 python -m src.main
 ```
 
-Gestify abre con la cámara **detenida**. Pulsa **Iniciar cámara**: la primera vez en cada sesión pide autorizar el acceso a la cámara. Si no lo autorizas, no se muestra imagen ni se inicia el reconocimiento.
+Gestify abre con la cámara **detenida**. Al pulsar **Iniciar cámara** o **Detectar** por primera vez en cada sesión, solicita autorización para acceder a la cámara. Si no lo autorizas, no se inicia la captura ni la búsqueda de dispositivos.
 
 Estados que muestra la tarjeta **Gesto**:
 
@@ -70,7 +76,7 @@ El último gesto reconocido sigue visible hasta que haya otro resultado o se det
 
 Cada postura sostenida se activa **una sola vez**. Para repetir el mismo gesto, retira la mano del cuadro durante **al menos 1 segundo**.
 
-Al pulsar **Detener cámara**, Gestify espera a que el hilo de captura termine, libera la cámara, vacía las colas y borra la última imagen de la vista previa. Si no hay cámara, está ocupada o se desconecta, muestra un mensaje específico y deja de interpretar gestos.
+Al pulsar **Detener cámara**, Gestify solicita la finalización del hilo de captura, vacía las colas y borra la última imagen de la vista previa. El hilo libera la cámara al terminar. Si no finaliza dentro del tiempo de espera, se informa al usuario y se bloquea el reinicio mientras siga activo. Si no hay cámara, está ocupada o se desconecta, muestra un mensaje específico y deja de interpretar gestos.
 
 ## 4. Modos de operación
 
@@ -157,17 +163,17 @@ Webcam
 
 ### Procesamiento de la señal
 
-Cada una de las 63 coordenadas (21 puntos × x, y, z) se trata como una señal muestreada a la tasa de la cámara (~15 Hz). El ruido del sensor y el temblor natural de la mano producen variaciones de alta frecuencia que hacen oscilar la clasificación entre dos gestos. Para atenuarlo, `src/signal_filter.py` implementa un **filtro One Euro** (Casiez et al., 2012):
+Cada una de las 63 coordenadas (21 puntos × x, y, z) se trata como una señal muestreada a la tasa efectiva de procesamiento de la cámara, que depende del equipo. El ruido del sensor y el temblor natural de la mano producen variaciones de alta frecuencia que hacen oscilar la clasificación entre dos gestos. Para atenuarlo, `src/signal_filter.py` implementa un **filtro One Euro** (Casiez et al., 2012):
 
 - Es un pasa-bajos RC de primer orden discretizado: `y[n] = α·x[n] + (1 − α)·y[n−1]`, con `α = 1 / (1 + τ/Tₑ)` y `τ = 1 / (2π·f_c)`.
-- La frecuencia de corte se adapta a la velocidad de la señal: `f_c = f_min + β·|dx/dt|`. Con la mano quieta, `f_c` es baja y se elimina el temblor; con la mano en movimiento, `f_c` sube y casi no hay retardo.
+- La frecuencia de corte se adapta a la velocidad de la señal: `f_c = f_min + β·|dx/dt|`. Con la mano quieta, `f_c` es baja y se atenúa el temblor; con la mano en movimiento, `f_c` sube para reducir el retardo.
 - `NoiseMeter` compara el *jitter* RMS cuadro a cuadro antes y después del filtro y lo reporta en decibeles: `20·log₁₀(rms_crudo / rms_filtrado)`.
 
 En la página **Operación**, la tarjeta *Señal* muestra un osciloscopio con la confianza y la estabilidad frente al umbral de 0,80, la reducción de ruido en dB y un interruptor para comparar el comportamiento con y sin filtro.
 
 ### Red IoT (MQTT)
 
-Gestify publica cada gesto reconocido como un evento MQTT. Así otra aplicación del mismo equipo puede reaccionar a los gestos sin modificar Gestify: un tablero, un lector de pantalla o un control de presentaciones.
+Cuando la publicación está habilitada, Gestify publica cada gesto reconocido como un evento MQTT. Con un broker Mosquitto local, otras aplicaciones del mismo equipo pueden suscribirse a los eventos sin modificar Gestify. El broker en memoria permite probar la publicación y el análisis dentro del propio proceso.
 
 | Tema | QoS | Contenido |
 |------|-----|-----------|
@@ -216,8 +222,12 @@ gestify/
 │       ├── theme.py               # Paleta, tipografía y botones
 │       └── widgets.py             # Tarjetas, métricas, osciloscopio, íconos de gestos
 ├── tests/
+│   ├── __init__.py
+│   ├── test_camera.py
+│   ├── test_camera_ui.py
 │   ├── test_classifier.py
 │   ├── test_debounce.py
+│   ├── test_formatos.py
 │   ├── test_interpreter.py
 │   ├── test_iot.py
 │   ├── test_signal_filter.py
@@ -235,11 +245,16 @@ gestify/
 ## 8. Pruebas
 
 ```bash
-pytest -v
+python -m pytest -q
 ```
+
+**Última ejecución registrada (17 de diciembre de 2026):** 160 pruebas aprobadas en 4,20 segundos, sin fallos ni omisiones, en Windows con Python 3.13.2, sobre la rama `main` después de integrar el Pull Request #4 (`23e6acb`).
+
+Las pruebas automatizadas no sustituyen la validación manual con una cámara real ni las mediciones de rendimiento y exactitud establecidas en la ERS.
 
 La suite cubre:
 
+- La gestión de cámara, autorización, detención, fallos y descarte de eventos pendientes, incluidas las pruebas de regresión de la interfaz.
 - Los 8 gestos, la invariancia a escala/traslación, el umbral de confianza y los casos ambiguos.
 - La estabilidad de 3 fotogramas, el cooldown y el rearmado por liberación.
 - Los 4 modos del intérprete y el Modo Global con `pyautogui` simulado (no se envían teclas reales durante las pruebas).
@@ -266,7 +281,7 @@ pytest tests/test_storage.py -v
 
 ## 10. Privacidad
 
-Los fotogramas se procesan en memoria RAM y se descartan después de la inferencia. Gestify no guarda video ni envía imágenes o datos biométricos a ningún servidor. La única comunicación de red son los eventos MQTT, que contienen solo el nombre del gesto y se limitan a `localhost`.
+Los fotogramas se procesan en memoria RAM; se conservan temporalmente los necesarios para el procesamiento y la vista previa, que se limpia al detener la captura o ante un fallo. Gestify no guarda video ni transmite fotogramas o coordenadas de la mano a un servidor. Cuando se utiliza MQTT, los eventos contienen metadatos como identificador del dispositivo, gesto, modo, acción, confianza, secuencia y marca de tiempo; también se publican mensajes de estado. La conexión a un broker externo al proceso está limitada a direcciones locales.
 
 ## 11. Documentación
 
