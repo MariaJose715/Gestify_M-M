@@ -87,3 +87,32 @@ def test_cancel_during_open_releases_capture_once():
     cap.read.assert_not_called()
     assert worker.frame_queue.empty()
     assert worker.gesture_queue.empty()
+
+def test_watchdog_timeout():
+    import queue
+
+    worker = CameraWorker(
+        queue.Queue(),
+        queue.Queue(),
+        queue.Queue(),
+    )
+
+    with patch.object(
+        worker, "is_alive", return_value=True
+    ), patch(
+        "src.camera.time.monotonic", return_value=10.0
+    ):
+        # La cámara todavía no ha iniciado.
+        assert not worker.capture_stalled
+
+        # Han transcurrido 1,9 segundos.
+        worker._last_frame_at = 8.1
+        assert not worker.capture_stalled
+
+        # Han transcurrido 2 segundos.
+        worker._last_frame_at = 8.0
+        assert worker.capture_stalled
+
+        # Una cámara detenida no debe generar nuevas alertas.
+        worker.request_stop()
+        assert not worker.capture_stalled

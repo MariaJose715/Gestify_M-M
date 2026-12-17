@@ -34,6 +34,7 @@ def make_app():
     ):
         setattr(app, name, MethodType(getattr(GestifyApp, name), app))
     app.worker.accepts_events = True
+    app.worker.capture_stalled = False
     return app
 
 
@@ -103,3 +104,25 @@ def test_active_capture_still_displays_frames_and_gestures():
     GestifyApp._poll(app)
     app._display_frame.assert_called_once_with(frame)
     app._handle_gesture.assert_called_once_with(event)
+
+def test_watchdog_blocks_late_events():
+    app = make_app()
+    app.worker.capture_stalled = True
+
+    app.frame_queue.put(object())
+    app.gesture_queue.put({"gesture": "Indice"})
+
+    with patch("src.main.messagebox.showerror") as dialog:
+        GestifyApp._poll(app)
+
+    app.worker.request_stop.assert_called_once()
+    dialog.assert_called_once()
+
+    assert app.paused
+
+    app._clear_preview.assert_called_once()
+    app._display_frame.assert_not_called()
+    app._handle_gesture.assert_not_called()
+
+    assert app.frame_queue.empty()
+    assert app.gesture_queue.empty()
