@@ -78,6 +78,8 @@ Cada postura sostenida se activa **una sola vez**. Para repetir el mismo gesto, 
 
 Al pulsar **Detener cámara**, Gestify solicita la finalización del hilo de captura, vacía las colas y borra la última imagen de la vista previa. El hilo libera la cámara al terminar. Si no finaliza dentro del tiempo de espera, se informa al usuario y se bloquea el reinicio mientras siga activo. Si no hay cámara, está ocupada o se desconecta, muestra un mensaje específico y deja de interpretar gestos.
 
+La captura dispone de un mecanismo de supervisión (*watchdog*) con un umbral de 2 segundos sin fotogramas válidos, además de la detección de lecturas fallidas y la validación de la estructura de los fotogramas. En Windows se prioriza el backend Media Foundation (MSMF), con DirectShow como alternativa. Ante una interrupción detectada, se bloquea el procesamiento de eventos pendientes, se limpia la vista previa y se informa al usuario. Una vez restablecida la cámara y finalizado el hilo anterior, se puede pulsar **Iniciar cámara** para continuar sin cerrar Gestify. El umbral del watchdog no constituye por sí solo una garantía de detección de todos los tipos de fallo del dispositivo.
+
 ## 4. Modos de operación
 
 El selector de la página **Operación** cambia el modo activo. Cada gesto tiene una equivalencia distinta por modo.
@@ -248,13 +250,35 @@ gestify/
 python -m pytest -q
 ```
 
-**Última ejecución registrada (17 de diciembre de 2026):** 160 pruebas aprobadas en 4,20 segundos, sin fallos ni omisiones, en Windows con Python 3.13.2, sobre la rama `main` después de integrar el Pull Request #4 (`23e6acb`).
+**Última ejecución registrada (17 de diciembre de 2026):** 162 pruebas aprobadas en 2,80 segundos, sin fallos ni omisiones, en Windows con Python 3.13.2, sobre la rama `main` en el commit `22e66e2`, después de integrar el Pull Request #5. El repositorio local estaba sincronizado y sin cambios pendientes al finalizar esa validación.
+
+### Resultados del Sprint 1
+
+| Indicador | Resultado |
+|---|---:|
+| Historias del Product Backlog | 21 |
+| Historias comprometidas y finalizadas en Jira | 10/10 |
+| Puntos de historia registrados como completados | 49/49 |
+| Proporción de historias desarrolladas | 47,62 % |
+| Casos de prueba funcionales aprobados | 45/45 |
+| Pruebas automatizadas aprobadas | 162/162 |
+| Requisitos no funcionales aprobados según los resultados reportados por el equipo | 12/12 |
+| Ensayos de aviso ante interrupción de cámara dentro de 3 s (REQ-NFR-005) | 10/10 |
+| Tiempo promedio de aviso ante interrupción | 2,30 s |
+| Historias restantes en el Product Backlog | 11 |
+
+El detalle de los criterios, protocolos y evidencias de validación se registra en Jira, en las historias correspondientes y en GEST-63. Los resultados de RNF son los reportados por el equipo; su respaldo corresponde a los registros de ejecución de cada protocolo.
+
+**Integración de correcciones:**
+
+- [Pull Request #4 — Correcciones de estabilidad y validación técnica](https://github.com/MariaJose715/Gestify_M-M/pull/4): commit de integración `23e6acb`, con 160 pruebas aprobadas en esa etapa.
+- [Pull Request #5 — Detección y recuperación ante interrupciones de cámara](https://github.com/MariaJose715/Gestify_M-M/pull/5): commits `4f1bc2a` (implementación) y `b2b1a09` (pruebas de regresión); integración `22e66e2`, con 162 pruebas aprobadas.
 
 Las pruebas automatizadas no sustituyen la validación manual con una cámara real ni las mediciones de rendimiento y exactitud establecidas en la ERS.
 
 La suite cubre:
 
-- La gestión de cámara, autorización, detención, fallos y descarte de eventos pendientes, incluidas las pruebas de regresión de la interfaz.
+- La gestión de cámara, autorización, detención, fallos, supervisión de captura y descarte de eventos pendientes, incluidas las pruebas de regresión de la interfaz.
 - Los 8 gestos, la invariancia a escala/traslación, el umbral de confianza y los casos ambiguos.
 - La estabilidad de 3 fotogramas, el cooldown y el rearmado por liberación.
 - Los 4 modos del intérprete y el Modo Global con `pyautogui` simulado (no se envían teclas reales durante las pruebas).
@@ -275,7 +299,7 @@ pytest tests/test_storage.py -v
 - Mantén la mano entre 30 y 100 cm de la cámara.
 - Espera a que la barra de **estabilidad** se complete antes de cambiar de gesto.
 - Si un gesto se repite, retira la mano y vuelve a hacerlo.
-- Usa el botón **Reintentar** si la cámara se desconecta.
+- Si la cámara se desconecta, restablece su disponibilidad y pulsa **Iniciar cámara** cuando haya finalizado la captura anterior.
 - Revisa la página **Ayuda** para consultar los gestos y las recomendaciones.
 - Si la clasificación "parpadea", verifica que el **Filtro One Euro** esté activo en la tarjeta *Señal*.
 
@@ -290,6 +314,23 @@ Los fotogramas se procesan en memoria RAM; se conservan temporalmente los necesa
 - [Requisitos](docs/requisitos.md): los 31 requisitos funcionales de la ERS, los no funcionales y de interfaz, con sus criterios de aceptación y dónde se implementa cada uno.
 - [Historial de cambios](CHANGELOG.md).
 
-## 12. Autoras
+## 12. Entregables académicos — Sprint 1
+
+**Asignatura:** Ingeniería de Software I — Universidad Nacional de Colombia.  
+**Periodo planificado:** 30 de noviembre al 9 de diciembre de 2026.  
+**Objetivo:** integrar la gestión de cámara, el reconocimiento de gestos, la generación de texto y su exportación a TXT.
+
+Las actividades complementarias de corrección, integración y validación se extendieron más allá del periodo inicialmente planificado.
+
+| Entregable | Acceso |
+|---|---|
+| Código fuente, documentación e historial de commits | [Repositorio Gestify](https://github.com/MariaJose715/Gestify_M-M) |
+| Proyecto Jira: Product Backlog, Sprint Backlog, estimaciones, responsables y evidencias | Pendiente de incorporar el enlace directo al proyecto Jira |
+| Resumen de cierre, validación funcional y de RNF, Review y Retrospective | Incidencia GEST-63 — pendiente de incorporar su enlace directo |
+| Video demostrativo (máximo 12 minutos) | Pendiente de incorporar el enlace compartido de Google Drive |
+
+El repositorio conserva el historial de cambios y la rama `main` contiene la versión de trabajo actualizada. La versión de código utilizada para la última validación técnica corresponde al commit `22e66e2`. Las actualizaciones posteriores deben conservar su trazabilidad y ajustarse a las condiciones de entrega establecidas por el docente.
+
+## 13. Autoras
 
 María José Cuadros Ortega y Mariana Zuluaga Yepes.
