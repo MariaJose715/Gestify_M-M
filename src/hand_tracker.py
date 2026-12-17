@@ -127,7 +127,9 @@ class HandTracker:
                 "y guárdalo en assets/hand_landmarker.task."
             )
 
-        base_options = _mp_python.BaseOptions(model_asset_path=str(resolved_model))
+        base_options = _mp_python.BaseOptions(
+            model_asset_buffer=resolved_model.read_bytes()
+        )
         options = _mp_vision.HandLandmarkerOptions(
             base_options=base_options,
             running_mode=_mp_vision.RunningMode.VIDEO,
