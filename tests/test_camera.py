@@ -43,3 +43,47 @@ def test_list_cameras_survives_backend_errors():
 
     with patch("src.camera.cv2.VideoCapture", side_effect=factory):
         assert CameraWorker.list_cameras(max_index=3) == [0, 2]
+
+
+def test_error_blocks_new_events_before_status_is_consumed():
+    import queue
+    from src.camera import STATUS_ERROR
+
+    worker = CameraWorker(queue.Queue(), queue.Queue(), queue.Queue())
+    with patch.object(worker, "is_alive", return_value=True):
+        assert worker.accepts_events
+        worker._publish_error("Sin señal")
+        assert not worker.accepts_events
+        assert worker.status_queue.get_nowait()["state"] == STATUS_ERROR
+        worker._publish_error("Otro error")
+        assert worker.status_queue.empty()
+
+
+def test_stop_timeout_does_not_release_capture_from_caller():
+    import queue
+
+    worker = CameraWorker(queue.Queue(), queue.Queue(), queue.Queue())
+    worker._cap = MagicMock()
+    with patch.object(worker, "is_alive", return_value=True), patch.object(worker, "join") as join:
+        assert worker.stop(timeout=0.01) is False
+        join.assert_called_once_with(timeout=0.01)
+        worker._cap.release.assert_not_called()
+        assert not worker.accepts_events
+
+
+def test_cancel_during_open_releases_capture_once():
+    import queue
+
+    worker = CameraWorker(queue.Queue(), queue.Queue(), queue.Queue())
+    cap = MagicMock()
+
+    def open_then_cancel():
+        worker._stop_event.set()
+        return cap
+
+    with patch("src.camera.HandTracker"), patch.object(worker, "_open_capture", side_effect=open_then_cancel):
+        worker.run()
+    cap.release.assert_called_once()
+    cap.read.assert_not_called()
+    assert worker.frame_queue.empty()
+    assert worker.gesture_queue.empty()
