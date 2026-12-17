@@ -102,8 +102,6 @@ class CameraWorker(threading.Thread):
                 return
 
             if self._stop_event.is_set():
-                cap.release()
-                self._cap = None
                 return
 
             self._cap = cap
@@ -127,6 +125,8 @@ class CameraWorker(threading.Thread):
             while not self._stop_event.is_set():
                 loop_start = time.perf_counter()
                 ok, frame = cap.read()
+                if self._stop_event.is_set():
+                    return
 
                 if not ok or frame is None:
                     failed_reads += 1
@@ -158,6 +158,8 @@ class CameraWorker(threading.Thread):
                 now_ms = time.perf_counter() * 1000.0
                 emitted = debounce.update(gesture, now_ms, hand_present=hand_present)
                 rgb = cv2.cvtColor(annotated, cv2.COLOR_BGR2RGB)
+                if self._stop_event.is_set():
+                    return
                 self._put_latest(self.frame_queue, rgb)
 
                 frames_since_fps += 1
@@ -196,6 +198,7 @@ class CameraWorker(threading.Thread):
             logger.exception("Fallo en CameraWorker")
             self._publish_error(f"Error interno de cámara: {exc}")
         finally:
+            self._stop_event.set()
             if cap is not None:
                 try:
                     cap.release()
@@ -208,17 +211,17 @@ class CameraWorker(threading.Thread):
                 except Exception:
                     logger.exception("No se pudo cerrar MediaPipe Hands")
 
+    @property
+    def accepts_events(self) -> bool:
+        """La sesión no está detenida ni en proceso de cierre o error."""
+        return self.is_alive() and not self._stop_event.is_set()
+
     def stop(self, timeout: float = 2.0) -> bool:
-        """Solicita detenerse y libera la cámara si el hilo no termina."""
+        """Solicita detenerse; el hilo de captura libera su propio recurso."""
 
         self._stop_event.set()
         if self.is_alive():
             self.join(timeout=timeout)
-        if self.is_alive() and self._cap is not None:
-            try:
-                self._cap.release()
-            except Exception:
-                logger.exception("No se pudo liberar la cámara al detener")
         return not self.is_alive()
 
     @staticmethod
@@ -249,8 +252,8 @@ class CameraWorker(threading.Thread):
 
         En Windows se prueba DirectShow/MF primero: su fallo es inmediato si
         no hay cámara, mientras que el backend automático puede tardar varios
-        segundos. ``self._cap`` se asigna antes de comprobar ``isOpened`` para
-        que ``stop()`` pueda liberar el recurso si el usuario cancela.
+        segundos. El recurso se abre y se libera desde el hilo de captura;
+        ``stop()`` solo solicita la detención y espera su finalización.
         """
 
         def try_backend(backend: int | None) -> Any | None:
@@ -316,8 +319,9 @@ class CameraWorker(threading.Thread):
         self._put_latest(self.status_queue, payload)
 
     def _publish_error(self, message: str) -> None:
-        if message == self._last_error:
+        if self._stop_event.is_set() or message == self._last_error:
             return
+        self._stop_event.set()
         self._last_error = message
         self._publish_status(
             state=STATUS_ERROR,

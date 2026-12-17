@@ -143,7 +143,7 @@ class GestifyApp(ctk.CTk):
 
         self.worker: CameraWorker | None = None
         # REQ-F-001: Gestify abre con la cámara detenida; REQ-F-002: la
-        # autorización se pide la primera vez que se inicia la captura.
+        # autorización se pide antes de detectar dispositivos o iniciar captura.
         self.paused = True
         self._camera_authorized = False
         self._camera_scan_active = False
@@ -630,22 +630,13 @@ class GestifyApp(ctk.CTk):
     def start_camera(self) -> None:
         if self._closing:
             return
-
         if self._camera_scan_active:
-            self._flash(
-                "Espera a que termine la detección de cámaras.",
-                error=True
-            )
+            self._flash("Espera a que termine la detección de cámaras.", error=True)
             return
-
         if self.worker is not None and self.worker.is_alive():
             if self.paused:
-                self._flash(
-                    "La captura anterior todavía se está cerrando.",
-                    error=True
-                )
+                self._flash("La captura anterior todavía se está cerrando.", error=True)
             return
-
         if not self._request_camera_permission():
             return
 
@@ -707,13 +698,14 @@ class GestifyApp(ctk.CTk):
         Solo informa «cámara detenida» cuando el hilo terminó de verdad.
         """
 
+        self.paused = True
         stopped = True
         if self.worker is not None:
             stopped = self.worker.stop(timeout=2.0)
-            self.worker = None
+            if stopped:
+                self.worker = None
         self._clear_queues()
         self._clear_preview()
-        self.paused = True
         self.camera_button.configure(text="Iniciar cámara")
         self.gesture_chip.place_forget()
         self.m_gesture.set("—", caption="cámara detenida")
@@ -723,7 +715,7 @@ class GestifyApp(ctk.CTk):
             self._flash("Cámara detenida y liberada. No se conserva ninguna imagen.")
         else:
             self._set_badge("Error")
-            self._flash("La cámara tardó en responder; se forzó su liberación.", error=True)
+            self._flash("La cámara sigue cerrándose. Espera antes de reintentar.", error=True)
 
     def _clear_preview(self) -> None:
         """Borra el último fotograma retenido por la vista previa."""
@@ -766,69 +758,34 @@ class GestifyApp(ctk.CTk):
     def _detect_cameras(self) -> None:
         if self._closing or self._camera_scan_active:
             return
-
-        if not self.paused or (
-            self.worker is not None and self.worker.is_alive()
-        ):
-            self._flash(
-                "Detén la cámara antes de detectar dispositivos.",
-                error=True
-            )
+        if not self.paused or (self.worker is not None and self.worker.is_alive()):
+            self._flash("Detén la cámara antes de detectar dispositivos.", error=True)
             return
-
         if not self._request_camera_permission():
             return
-
         self._camera_scan_active = True
-        self.detect_button.configure(
-            state="disabled",
-            text="Buscando…"
-        )
+        self.detect_button.configure(state="disabled", text="Buscando…")
 
         def work() -> None:
             try:
                 found = CameraWorker.list_cameras()
             except Exception:
                 found = []
+            self._ui_queue.put(lambda: self._on_cameras_detected(found))
 
-            self._ui_queue.put(
-                lambda: self._on_cameras_detected(found)
-            )
-
-        threading.Thread(
-            target=work,
-            name="GestifyCameraScan",
-            daemon=True
-        ).start()
+        threading.Thread(target=work, name="GestifyCameraScan", daemon=True).start()
 
     def _on_cameras_detected(self, found: list[int]) -> None:
         self._camera_scan_active = False
-
-        self.detect_button.configure(
-            state="normal",
-            text="Detectar"
-        )
-
+        self.detect_button.configure(state="normal", text="Detectar")
         if not found:
-            self._flash(
-                "No se encontró ninguna cámara disponible.",
-                error=True
-            )
+            self._flash("No se encontró ninguna cámara disponible.", error=True)
             return
-
-        self.camera_menu.configure(
-            values=[f"Cámara {i}" for i in found]
-        )
-
-        if self.camera_var.get() not in [
-            f"Cámara {i}" for i in found
-        ]:
+        self.camera_menu.configure(values=[f"Cámara {i}" for i in found])
+        if self.camera_var.get() not in [f"Cámara {i}" for i in found]:
             self.camera_var.set(f"Cámara {found[0]}")
             self._on_camera_select(self.camera_var.get())
-
-        self._flash(
-            f"Cámaras disponibles: {', '.join(str(i) for i in found)}."
-        )
+        self._flash(f"Cámaras disponibles: {', '.join(str(i) for i in found)}.")
 
     def _clear_queues(self, keep_frame: bool = False) -> None:
         queues = [self.status_queue, self.gesture_queue]
@@ -842,9 +799,27 @@ class GestifyApp(ctk.CTk):
                     break
 
     # ============================================================ ciclo
+    def _can_process_camera_events(self) -> bool:
+        return (
+            not self._closing
+            and not self.paused
+            and self.worker is not None
+            and self.worker.accepts_events
+        )
+
     def _poll(self) -> None:
         if self._closing:
             return
+
+        # Procesar los estados (en especial los errores) antes de las imágenes
+        # y los gestos. Si la sesión ya se detuvo, descartar estados antiguos.
+        while True:
+            try:
+                status = self.status_queue.get_nowait()
+            except queue.Empty:
+                break
+            if not self.paused:
+                self._apply_status(status)
 
         latest_frame: Any | None = None
         while True:
@@ -852,22 +827,16 @@ class GestifyApp(ctk.CTk):
                 latest_frame = self.frame_queue.get_nowait()
             except queue.Empty:
                 break
-        if latest_frame is not None:
+        if latest_frame is not None and self._can_process_camera_events():
             self._display_frame(latest_frame)
-
-        while True:
-            try:
-                status = self.status_queue.get_nowait()
-            except queue.Empty:
-                break
-            self._apply_status(status)
 
         while True:
             try:
                 event = self.gesture_queue.get_nowait()
             except queue.Empty:
                 break
-            self._handle_gesture(event)
+            if self._can_process_camera_events():
+                self._handle_gesture(event)
 
         while True:
             try:
@@ -897,10 +866,14 @@ class GestifyApp(ctk.CTk):
     def _apply_status(self, status: dict[str, Any]) -> None:
         state = status.get("state", "")
         if state == STATUS_ERROR:
-            self._set_badge("Error")
             self.paused = True
-            self.camera_button.configure(text="Iniciar cámara")
+            self._clear_queues()
             self._clear_preview()
+            self.gesture_chip.place_forget()
+            self.m_gesture.set("—", caption="error de cámara")
+            self.m_confidence.set("—")
+            self._set_badge("Error")
+            self.camera_button.configure(text="Iniciar cámara")
             error = status.get("error")
             if error and error != self._last_error:
                 self._last_error = error
@@ -1018,6 +991,8 @@ class GestifyApp(ctk.CTk):
         return False
 
     def _handle_gesture(self, event: Any) -> None:
+        if not self._can_process_camera_events():
+            return
         if isinstance(event, dict):
             gesture = event.get("gesture")
             presented_at = event.get("t")
@@ -1035,6 +1010,8 @@ class GestifyApp(ctk.CTk):
             color = t.ACCENT if latency <= LATENCY_LIMIT_MS else t.RED
             self.m_latency.set(f"{latency:.0f} ms", color=color)
 
+        if not self._can_process_camera_events():
+            return
         mode = self.interpreter.mode
         if mode != "texto" and self._is_editing_input():
             self._flash(f"{gesture} ignorado: estás editando un campo de texto.", error=True)
@@ -1412,10 +1389,14 @@ class GestifyApp(ctk.CTk):
         if not messagebox.askokcancel("Salir de Gestify", "¿Deseas cerrar Gestify?",
                                       parent=self):
             return
-        self._closing = True
+        if self._camera_scan_active:
+            self._flash("Espera a que termine la detección de cámaras.", error=True)
+            return
         if self.worker is not None:
-            self.worker.stop(timeout=2.0)
-            self.worker = None
+            self.pause_camera()
+            if self.worker is not None:
+                return
+        self._closing = True
         try:
             save_config(self.config_data)
         except Exception:
@@ -1430,6 +1411,11 @@ class GestifyApp(ctk.CTk):
 def main() -> None:
     ctk.set_appearance_mode("dark")
     ctk.set_default_color_theme("blue")
+
+    # Ajuste de escala de la interfaz gráfica.
+    ctk.set_widget_scaling(0.75)
+    ctk.set_window_scaling(0.75)
+
     app = GestifyApp()
     app.mainloop()
 
